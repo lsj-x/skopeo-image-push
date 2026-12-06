@@ -405,17 +405,24 @@ func handleCommand(s *melody.Session, command string) error {
 		go func() {
 			s.Set("taskInProgress", true)
 			defer s.Set("taskInProgress", false)
-			// 执行前：打印完整命令参数，方便定位
-			s.Write([]byte("[推送前] 执行命令:\n"))
+			// 执行前：打印完整命令参数，方便定位（带 ANSI 彩色）
+			const (
+				cReset   = "\u001b[0m"
+				cGreen   = "\u001b[38;2;166;227;161m"
+				cBlue    = "\u001b[38;2;137;180;250m"
+				cYellow  = "\u001b[38;2;249;226;175m"
+				cRed     = "\u001b[38;2;243;139;168m"
+			)
+			s.Write([]byte(cGreen + "[推送前] 执行命令:" + cReset + "\n"))
 			s.Write([]byte("  skopeo copy docker-archive:" + tarFile + " -> " + dest + "\n"))
 			s.Write([]byte(fmt.Sprintf("  目标镜像: %s/%s/%s:%s | TLS 校验: %s | 认证: %s****\n", registry, prefix, image, tag, tlsVerify, username)))
-			s.Write([]byte("[推送中] skopeo 正在复制镜像层...\n"))
+			s.Write([]byte(cBlue + "[推送中] skopeo 正在复制镜像层..." + cReset + "\n"))
 			if err := executeDockerTarPush(s, append([]string{"skopeo"}, skopeoArgs...)); err != nil {
-				// 失败：打印错误 + 诊断提示
-				s.Write([]byte("\n[失败] 推送失败: " + err.Error() + "\n"))
+				// 失败：打印错误 + 诊断提示（红色高亮）
+				s.Write([]byte("\n" + cRed + "[失败] 推送失败: " + cReset + err.Error() + "\n"))
 				s.Write([]byte(diagnosePushError(err.Error(), tlsVerify, registry)))
 			} else {
-				s.Write([]byte("\n[成功] 镜像已推送到 " + dest + "\n"))
+				s.Write([]byte("\n" + cGreen + "[成功] 镜像已推送到 " + cReset + dest + "\n"))
 			}
 		}()
 		return s.Write([]byte("推送中\n"))
@@ -568,7 +575,7 @@ func diagnosePushError(errMsg, tlsVerify, registry string) string {
 		hints = append(hints, "【其他】请检查 skopeo 输出详情；可尝试先手动在容器内执行该 skopeo copy 命令定位")
 	}
 	var b strings.Builder
-	b.WriteString("  排查建议:\n")
+	b.WriteString("  " + "\u001b[38;2;249;226;175m" + "排查建议:" + "\u001b[0m" + "\n")
 	for _, h := range hints {
 		b.WriteString("  - " + h + "\n")
 	}

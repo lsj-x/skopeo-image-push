@@ -120,7 +120,11 @@
     .dropzone .dz-text { color: #6b7280; font-size: 14px; }
 
     /* 终端 */
-    #terminal { border-radius: 10px; overflow: hidden; height: 480px; }
+    #terminal { border-radius: 10px; overflow: hidden; height: 480px;
+      background: #1e1e2e; box-shadow: 0 4px 24px rgba(30,30,46,.35), inset 0 0 0 1px rgba(205,214,244,.08); }
+    /* 覆盖 xterm.css 的纯黑底，让 Terminal theme 背景生效 */
+    #terminal .xterm, #terminal .xterm-rows, #terminal .xterm-viewport { background: transparent !important; }
+    #terminal .xterm-rows > div { line-height: 1.4; }
     .term-cmd { display: flex; gap: 10px; margin-top: 12px; }
 
     /* 表格 */
@@ -451,7 +455,35 @@
       alert('设置已保存！');
     }
 
-    const term = new Terminal();
+    const term = new Terminal({
+      theme: {
+        background: '#1e1e2e',
+        foreground: '#cdd6f4',
+        cursor: '#f5e0dc',
+        cursorAccent: '#1e1e2e',
+        selectionBackground: '#585b7a66',
+        black: '#45475a',
+        red: '#f38ba8',
+        green: '#a6e3a1',
+        yellow: '#f9e2af',
+        blue: '#89b4fa',
+        magenta: '#cba6f7',
+        cyan: '#94e2d5',
+        white: '#cdd6f4',
+        brightBlack: '#585b70',
+        brightRed: '#f38ba8',
+        brightGreen: '#a6e3a1',
+        brightYellow: '#f9e2af',
+        brightBlue: '#89b4fa',
+        brightMagenta: '#cba6f7',
+        brightCyan: '#94e2d5',
+        brightWhite: '#ecebf4'
+      },
+      fontFamily: "'JetBrains Mono', 'Cascadia Code', 'Fira Code', Menlo, Consolas, monospace",
+      fontSize: 13,
+      lineHeight: 1.4,
+      cursorBlink: true
+    });
     const faqs = [
       { question: "支持推送的平台说明(harbor、阿里云等)", answer: "- 标准兼容harbor、registry等开源镜像仓库\n- 阿里云也格外适配支持了" },
       { question: "401 UNAUTHORIZED 如何解决", answer: "传入正确的账号密码即可，或者确保镜像前缀对应的镜像仓库项目存在" },
