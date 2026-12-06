@@ -5,11 +5,14 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -45,6 +48,9 @@ func Server(port string) {
 	r.StaticFS("/static", http.FS(staticFiles))
 
 	r.POST("/upload", uploadHandler)
+	r.POST("/upload/chunk", uploadChunkHandler)
+	r.GET("/upload/resume", uploadResumeHandler)
+	r.POST("/upload/complete", uploadCompleteHandler)
 	r.GET("/files", getImagesHandler)
 	r.DELETE("/files", deleteImagesHandler)
 
@@ -85,8 +91,168 @@ func uploadHandler(c *gin.Context) {
 		return
 	}
 	log.Infof("离线镜像包: %s\n", imageFile.Filename)
+	if err := os.MkdirAll(uploadDir, 0o755); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "创建上传目录失败"})
+		return
+	}
 	c.SaveUploadedFile(imageFile, path.Join(uploadDir, imageFile.Filename))
 	c.JSON(http.StatusOK, gin.H{"message": "文件上传成功" + imageFile.Filename})
+}
+
+func sanitizeUploadFilename(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", fmt.Errorf("empty filename")
+	}
+	clean := filepath.Base(filepath.Clean(name))
+	if clean == "." || clean == ".." || clean == "" || strings.ContainsAny(clean, `/\`) {
+		return "", fmt.Errorf("invalid filename")
+	}
+	return clean, nil
+}
+
+func partsDirFor(filename string) string {
+	return filepath.Join(uploadDir, ".parts", filename)
+}
+
+func uploadChunkHandler(c *gin.Context) {
+	filename, err := sanitizeUploadFilename(c.PostForm("filename"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "非法文件名"})
+		return
+	}
+	indexStr := c.PostForm("index")
+	totalStr := c.PostForm("total")
+	index, err := strconv.Atoi(indexStr)
+	if err != nil || index < 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "非法 index"})
+		return
+	}
+	total, err := strconv.Atoi(totalStr)
+	if err != nil || total <= 0 || index >= total {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "非法 total/index"})
+		return
+	}
+	file, err := c.FormFile("file")
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "获取分片失败"})
+		return
+	}
+	dir := partsDirFor(filename)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": "创建分片目录失败"})
+		return
+	}
+	dst := filepath.Join(dir, strconv.Itoa(index))
+	if err := c.SaveUploadedFile(file, dst); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": "保存分片失败"})
+		return
+	}
+	info, _ := os.Stat(dst)
+	size := int64(0)
+	if info != nil {
+		size = info.Size()
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "index": index, "size": size})
+}
+
+func uploadResumeHandler(c *gin.Context) {
+	filename, err := sanitizeUploadFilename(c.Query("filename"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "非法文件名"})
+		return
+	}
+	dir := partsDirFor(filename)
+	uploaded := []int{}
+	var totalSize int64
+	entries, err := os.ReadDir(dir)
+	if err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			idx, err := strconv.Atoi(e.Name())
+			if err != nil || idx < 0 {
+				continue
+			}
+			uploaded = append(uploaded, idx)
+			if info, ierr := e.Info(); ierr == nil {
+				totalSize += info.Size()
+			}
+		}
+	}
+	sort.Ints(uploaded)
+	c.JSON(http.StatusOK, gin.H{"ok": true, "uploaded": uploaded, "size": totalSize})
+}
+
+type completeReq struct {
+	Filename string `json:"filename"`
+	Total    int    `json:"total"`
+}
+
+func uploadCompleteHandler(c *gin.Context) {
+	var req completeReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "请求参数错误"})
+		return
+	}
+	filename, err := sanitizeUploadFilename(req.Filename)
+	if err != nil || req.Total <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "非法参数"})
+		return
+	}
+	dir := partsDirFor(filename)
+	// verify all chunks exist
+	for i := 0; i < req.Total; i++ {
+		p := filepath.Join(dir, strconv.Itoa(i))
+		if _, err := os.Stat(p); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": fmt.Sprintf("缺少分片 %d", i)})
+			return
+		}
+	}
+	if err := os.MkdirAll(uploadDir, 0o755); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": "创建上传目录失败"})
+		return
+	}
+	finalPath := filepath.Join(uploadDir, filename)
+	tmpPath := finalPath + ".assembling"
+	out, err := os.Create(tmpPath)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": "创建目标文件失败"})
+		return
+	}
+	var written int64
+	for i := 0; i < req.Total; i++ {
+		p := filepath.Join(dir, strconv.Itoa(i))
+		in, err := os.Open(p)
+		if err != nil {
+			out.Close()
+			os.Remove(tmpPath)
+			c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": fmt.Sprintf("读取分片 %d 失败", i)})
+			return
+		}
+		n, err := io.Copy(out, in)
+		in.Close()
+		if err != nil {
+			out.Close()
+			os.Remove(tmpPath)
+			c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": fmt.Sprintf("拼接分片 %d 失败", i)})
+			return
+		}
+		written += n
+	}
+	if err := out.Close(); err != nil {
+		os.Remove(tmpPath)
+		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": "写入目标文件失败"})
+		return
+	}
+	if err := os.Rename(tmpPath, finalPath); err != nil {
+		os.Remove(tmpPath)
+		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": "落盘失败"})
+		return
+	}
+	os.RemoveAll(dir)
+	c.JSON(http.StatusOK, gin.H{"ok": true, "size": written, "filename": filename})
 }
 
 func getImagesHandler(c *gin.Context) {

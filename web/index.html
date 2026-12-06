@@ -227,7 +227,15 @@
                   </svg>
                 </div>
                 <p id="dropZoneText" class="dz-text">拖拽文件到这里，或点击选择</p>
-                <button type="button" id="uploadButton" class="btn btn-primary mt-4">选择文件</button>
+                <div id="uploadStats" class="text-xs text-gray-500 mt-2" style="display:none;"></div>
+                <div id="uploadProgressWrap" class="w-full bg-gray-200 rounded-full h-2 mt-3 overflow-hidden" style="display:none;">
+                  <div id="uploadProgressBar" class="bg-indigo-500 h-2 rounded-full transition-all" style="width:0%"></div>
+                </div>
+                <div class="mt-4 flex items-center justify-center gap-2">
+                  <button type="button" id="uploadButton" class="btn btn-primary" onclick="event.stopPropagation(); uploadFile()">选择文件</button>
+                  <button type="button" id="pauseUploadBtn" class="btn btn-secondary" style="display:none;" onclick="event.stopPropagation(); togglePauseUpload()">暂停</button>
+                  <button type="button" id="cancelUploadBtn" class="btn btn-danger" style="display:none;" onclick="event.stopPropagation(); cancelUpload()">取消</button>
+                </div>
               </div>
             </div>
 
@@ -570,44 +578,296 @@
       }
     }
 
+    // ===== 分片上传（断点续传 + 暂停/取消 + 速度/剩余时间/总耗时）=====
+    const CHUNK_SIZE = 5 * 1024 * 1024; // 5MB
+    let uploadState = {
+      active: false,
+      paused: false,
+      cancelled: false,
+      file: null,
+      xhr: null,
+      startedAt: 0,
+      elapsedMs: 0,
+      lastTickAt: 0,
+      uploadedBytes: 0,
+      totalBytes: 0,
+      windowBytes: 0,
+      windowStart: 0,
+      speedBps: 0,
+      timer: null
+    };
+
+    function fmtBytes(bytes) {
+      if (bytes === 0) return '0 B';
+      const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+      const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+      const v = bytes / Math.pow(1024, i);
+      return v.toFixed(v >= 100 || i === 0 ? 0 : 1) + ' ' + units[i];
+    }
+    function fmtDuration(ms) {
+      if (!isFinite(ms) || ms < 0) ms = 0;
+      const s = Math.floor(ms / 1000);
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const sec = s % 60;
+      if (h > 0) return `${h}h ${m}m ${sec}s`;
+      if (m > 0) return `${m}m ${sec}s`;
+      return `${sec}s`;
+    }
+    function setUploadUI(statusText) {
+      const dropZone = document.getElementById('dropZone');
+      const dropZoneText = document.getElementById('dropZoneText');
+      const stats = document.getElementById('uploadStats');
+      const wrap = document.getElementById('uploadProgressWrap');
+      const bar = document.getElementById('uploadProgressBar');
+      const uploadBtn = document.getElementById('uploadButton');
+      const pauseBtn = document.getElementById('pauseUploadBtn');
+      const cancelBtn = document.getElementById('cancelUploadBtn');
+
+      const pct = uploadState.totalBytes ? Math.min(100, Math.floor((uploadState.uploadedBytes / uploadState.totalBytes) * 100)) : 0;
+      dropZoneText.textContent = statusText || '拖拽文件到这里，或点击选择';
+      wrap.style.display = uploadState.active ? '' : 'none';
+      bar.style.width = pct + '%';
+      dropZone.style.background = uploadState.active ? `linear-gradient(to right, #e0e7ff ${pct}%, #ffffff ${pct}%)` : '';
+
+      if (uploadState.active) {
+        const now = Date.now();
+        const elapsed = uploadState.elapsedMs + (uploadState.paused ? 0 : (now - uploadState.lastTickAt));
+        const speed = uploadState.speedBps;
+        const remainBytes = Math.max(0, uploadState.totalBytes - uploadState.uploadedBytes);
+        const eta = speed > 0 ? (remainBytes / speed) * 1000 : Infinity;
+        stats.style.display = '';
+        stats.textContent = `进度 ${pct}% | ${fmtBytes(uploadState.uploadedBytes)} / ${fmtBytes(uploadState.totalBytes)} | 速度 ${fmtBytes(speed)}/s | 剩余 ${isFinite(eta) ? fmtDuration(eta) : '--'} | 已用 ${fmtDuration(elapsed)}`;
+        uploadBtn.style.display = 'none';
+        pauseBtn.style.display = '';
+        cancelBtn.style.display = '';
+        pauseBtn.textContent = uploadState.paused ? '继续' : '暂停';
+      } else {
+        stats.style.display = 'none';
+        uploadBtn.style.display = '';
+        pauseBtn.style.display = 'none';
+        cancelBtn.style.display = 'none';
+        uploadBtn.textContent = '选择文件';
+      }
+    }
+    function startUploadTicker() {
+      stopUploadTicker();
+      uploadState.timer = setInterval(() => {
+        if (!uploadState.active || uploadState.paused) return;
+        // decay speed window if no progress events
+        const now = Date.now();
+        const dt = (now - uploadState.windowStart) / 1000;
+        if (dt > 1.2) {
+          uploadState.speedBps = uploadState.windowBytes / (dt || 1);
+        }
+        setUploadUI(`上传中... ${Math.min(100, Math.floor((uploadState.uploadedBytes / uploadState.totalBytes) * 100))}%`);
+      }, 300);
+    }
+    function stopUploadTicker() {
+      if (uploadState.timer) { clearInterval(uploadState.timer); uploadState.timer = null; }
+    }
+
     function uploadFile() {
       const fileInput = document.getElementById('uploadFile');
-      if (!fileInput.files[0]) document.getElementById('uploadFile').click();
+      if (!fileInput.files[0]) { document.getElementById('uploadFile').click(); return; }
       uploadSelectedFile();
     }
 
-    function uploadSelectedFile() {
+    function togglePauseUpload() {
+      if (!uploadState.active) return;
+      if (!uploadState.paused) {
+        // pause at chunk boundary: mark paused; current chunk will finish then loop stops
+        uploadState.paused = true;
+        uploadState.elapsedMs += Date.now() - uploadState.lastTickAt;
+        uploadState.lastTickAt = Date.now();
+        setUploadUI('已暂停（当前分片完成后停）');
+      } else {
+        uploadState.paused = false;
+        uploadState.lastTickAt = Date.now();
+        setUploadUI('继续上传...');
+        // resume loop
+        runChunkUploadLoop().catch(err => {
+          if (uploadState.cancelled) return;
+          stopUploadTicker();
+          uploadState.active = false;
+          uploadState.paused = false;
+          setUploadUI('上传失败');
+          document.getElementById('dropZone').style.background = '#fee2e2';
+          document.getElementById('dropZoneText').textContent = '上传失败：' + (err && err.message ? err.message : err);
+          document.getElementById('uploadButton').style.display = '';
+          document.getElementById('uploadButton').textContent = '重试上传';
+          alert('上传失败，请重试！');
+        });
+      }
+    }
+
+    function cancelUpload() {
+      if (!uploadState.active) return;
+      uploadState.cancelled = true;
+      if (uploadState.xhr) {
+        try { uploadState.xhr.abort(); } catch (e) {}
+      }
+      uploadState.elapsedMs += Date.now() - uploadState.lastTickAt;
+      stopUploadTicker();
+      const msg = `已取消（已保留已传分片，可续传）`;
+      uploadState.active = false;
+      uploadState.paused = false;
+      setUploadUI(msg);
+      const dropZoneText = document.getElementById('dropZoneText');
+      dropZoneText.textContent = msg + ' - 重新选择同名文件可断点续传';
+      document.getElementById('uploadButton').style.display = '';
+      document.getElementById('uploadButton').textContent = '选择文件';
+      document.getElementById('uploadFile').value = '';
+      document.getElementById('dropZone').style.background = '#fff7ed';
+    }
+
+    async function uploadSelectedFile() {
       const fileInput = document.getElementById('uploadFile');
       const file = fileInput.files[0];
-      const url = '/upload';
-      const uploadButton = document.getElementById('uploadButton');
-      const uploadField = document.getElementById('dropZone');
-      const dropZoneText = document.getElementById('dropZoneText');
       if (!file) return;
-      const formData = new FormData();
-      formData.append('file', file);
-      uploadButton.style.display = 'none';
-      axios.post(url, formData, {
-        onUploadProgress: function(progressEvent) {
-          const percentage = Math.round((progressEvent.loaded / progressEvent.total) * 100);
-          dropZoneText.textContent = `上传中... ${percentage}%`;
-          uploadField.style.background = `linear-gradient(to right, #e0e7ff ${percentage}%, #ffffff ${percentage}%)`;
+      if (uploadState.active) return;
+
+      const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
+      uploadState = {
+        active: true, paused: false, cancelled: false, file,
+        xhr: null, startedAt: Date.now(), elapsedMs: 0, lastTickAt: Date.now(),
+        uploadedBytes: 0, totalBytes: file.size, windowBytes: 0, windowStart: Date.now(),
+        speedBps: 0, timer: null, totalChunks
+      };
+      setUploadUI('准备上传...');
+      startUploadTicker();
+
+      try {
+        // query resume info
+        const resumeResp = await fetch(`/upload/resume?filename=${encodeURIComponent(file.name)}`);
+        const resumeData = await resumeResp.json();
+        const uploadedSet = new Set((resumeData && resumeData.uploaded) ? resumeData.uploaded : []);
+        // compute already uploaded bytes (approx; last chunk may be smaller)
+        let already = 0;
+        for (let i = 0; i < totalChunks; i++) {
+          if (uploadedSet.has(i)) {
+            const start = i * CHUNK_SIZE;
+            const end = Math.min(file.size, start + CHUNK_SIZE);
+            already += (end - start);
+          }
         }
-      }).then(response => {
-        alert('上传成功！');
-        getData();
-        uploadButton.style.display = '';
-        uploadField.style.background = '';
-        uploadButton.textContent = '选择文件';
-        dropZoneText.textContent = '拖拽文件到这里，或点击选择';
-        fileInput.value = '';
-      }).catch(error => {
+        uploadState.uploadedBytes = already;
+        uploadState.uploadedSet = uploadedSet;
+        uploadState.nextIndex = 0;
+        setUploadUI(already > 0 ? `断点续传：已跳过 ${uploadedSet.size}/${totalChunks} 片` : '开始上传...');
+        await runChunkUploadLoop();
+      } catch (err) {
+        if (uploadState.cancelled) return;
+        stopUploadTicker();
+        uploadState.active = false;
+        setUploadUI('上传失败');
+        document.getElementById('dropZone').style.background = '#fee2e2';
+        document.getElementById('dropZoneText').textContent = '上传失败：' + (err && err.message ? err.message : err);
+        document.getElementById('uploadButton').style.display = '';
+        document.getElementById('uploadButton').textContent = '重试上传';
         alert('上传失败，请重试！');
-        uploadButton.style.display = '';
-        uploadField.style.background = '#fee2e2';
-        uploadButton.textContent = '上传失败[重新上传]';
-        dropZoneText.textContent = '拖拽文件到这里，或点击选择';
+      }
+    }
+
+    function postChunkXHR(formData, onProgress) {
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        uploadState.xhr = xhr;
+        xhr.open('POST', '/upload/chunk');
+        xhr.upload.onprogress = function(e) {
+          if (e.lengthComputable && onProgress) onProgress(e.loaded);
+        };
+        xhr.onload = function() {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            try { resolve(JSON.parse(xhr.responseText)); }
+            catch (e) { resolve({ ok: true }); }
+          } else {
+            reject(new Error('分片上传失败 HTTP ' + xhr.status + ': ' + xhr.responseText));
+          }
+        };
+        xhr.onerror = function() { reject(new Error('网络错误')); };
+        xhr.onabort = function() { reject(new Error('aborted')); };
+        xhr.send(formData);
       });
+    }
+
+    async function runChunkUploadLoop() {
+      const file = uploadState.file;
+      if (!file || uploadState.cancelled) return;
+      if (uploadState.paused) return;
+
+      const totalChunks = uploadState.totalChunks;
+      for (let i = 0; i < totalChunks; i++) {
+        if (uploadState.cancelled) return;
+        if (uploadState.paused) { setUploadUI('已暂停'); return; }
+        if (uploadState.uploadedSet && uploadState.uploadedSet.has(i)) continue;
+
+        const start = i * CHUNK_SIZE;
+        const end = Math.min(file.size, start + CHUNK_SIZE);
+        const blob = file.slice(start, end);
+        const formData = new FormData();
+        formData.append('file', blob, file.name + '.part');
+        formData.append('filename', file.name);
+        formData.append('index', String(i));
+        formData.append('total', String(totalChunks));
+
+        let lastLoaded = 0;
+        await postChunkXHR(formData, (loaded) => {
+          const delta = loaded - lastLoaded;
+          if (delta > 0) {
+            lastLoaded = loaded;
+            uploadState.uploadedBytes += delta;
+            const now = Date.now();
+            const dt = (now - uploadState.windowStart) / 1000;
+            uploadState.windowBytes += delta;
+            if (dt >= 1) {
+              uploadState.speedBps = uploadState.windowBytes / dt;
+              uploadState.windowBytes = 0;
+              uploadState.windowStart = now;
+            } else if (uploadState.speedBps === 0 && dt > 0) {
+              uploadState.speedBps = uploadState.windowBytes / dt;
+            }
+            setUploadUI(`上传中... ${Math.min(100, Math.floor((uploadState.uploadedBytes / uploadState.totalBytes) * 100))}%`);
+          }
+        });
+        // mark chunk as uploaded
+        uploadState.uploadedSet.add(i);
+      }
+
+      if (uploadState.cancelled) return;
+      // complete
+      setUploadUI('正在合并分片...');
+      const completeResp = await fetch('/upload/complete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename: file.name, total: totalChunks })
+      });
+      const completeData = await completeResp.json();
+      if (!completeResp.ok || !completeData.ok) {
+        throw new Error((completeData && completeData.error) ? completeData.error : '合并失败');
+      }
+
+      // finalize
+      uploadState.elapsedMs += Date.now() - uploadState.lastTickAt;
+      stopUploadTicker();
+      const totalMs = uploadState.elapsedMs;
+      const avgSpeed = totalMs > 0 ? (uploadState.totalBytes / (totalMs / 1000)) : 0;
+      uploadState.active = false;
+      uploadState.paused = false;
+      document.getElementById('dropZone').style.background = '';
+      document.getElementById('dropZoneText').textContent = `上传完成：${file.name}`;
+      const stats = document.getElementById('uploadStats');
+      stats.style.display = '';
+      stats.textContent = `完成 100% | ${fmtBytes(uploadState.totalBytes)} | 平均速度 ${fmtBytes(avgSpeed)}/s | 总耗时 ${fmtDuration(totalMs)}`;
+      document.getElementById('uploadProgressWrap').style.display = '';
+      document.getElementById('uploadProgressBar').style.width = '100%';
+      document.getElementById('uploadButton').style.display = '';
+      document.getElementById('uploadButton').textContent = '选择文件';
+      document.getElementById('pauseUploadBtn').style.display = 'none';
+      document.getElementById('cancelUploadBtn').style.display = 'none';
+      document.getElementById('uploadFile').value = '';
+      getData();
+      alert('上传成功！');
     }
 
     function uploadImage() {
@@ -889,8 +1149,9 @@
       if (fileInput.files.length > 0) {
         const fileName = fileInput.files[0].name;
         dropZoneText.textContent = `已选择文件: ${fileName}`;
-        document.getElementById('uploadButton').textContent = '上传文件';
-        uploadFile();
+        document.getElementById('uploadButton').textContent = '开始上传';
+        // 自动开始上传
+        uploadSelectedFile();
       }
     }
   </script>
