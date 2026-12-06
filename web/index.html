@@ -411,7 +411,7 @@
                 <th>镜像文件目录</th>
                 <th>大小</th>
                 <th>上传时间</th>
-                <th class="text-right">操作</th>
+                <th class="text-center">操作</th>
               </tr>
             </thead>
             <tbody></tbody>
@@ -1204,7 +1204,7 @@
             <td class="text-gray-500 font-mono text-xs">${address}</td>
             <td class="text-gray-600 text-sm">${fmtSize(size)}</td>
             <td class="text-gray-500 text-sm">${mtime || '-'}</td>
-            <td class="text-right"><button type="button" class="btn btn-red text-xs py-1 px-3" onclick="deleteOne('${name.replace(/'/g, "\\'")}')">删除</button></td>`;
+            <td class="text-center"><button type="button" class="btn btn-red text-xs py-1 px-3" onclick="deleteOne('${name.replace(/'/g, "\\'")}')">删除</button></td>`;
           tableBody.appendChild(row);
         });
       }
