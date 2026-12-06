@@ -89,33 +89,69 @@ func uploadHandler(c *gin.Context) {
 }
 
 func getImagesHandler(c *gin.Context) {
-	var records []map[string]string
+	type fileRecord struct {
+		Name    string `json:"name"`
+		Address string `json:"address"`
+		Size    int64  `json:"size"`
+		MTime   string `json:"mtime"`
+	}
+	var records []fileRecord
 	files, err := os.ReadDir(uploadDir)
 	if err == nil {
 		for _, file := range files {
 			if !file.IsDir() {
-				record := map[string]string{
-					"name":    file.Name(),
-					"address": path.Join(uploadDir, file.Name()),
+				info, ierr := file.Info()
+				size := int64(0)
+				mtime := ""
+				if ierr == nil {
+					size = info.Size()
+					mtime = info.ModTime().Format("2006-01-02 15:04:05")
 				}
-				records = append(records, record)
+				records = append(records, fileRecord{
+					Name:    file.Name(),
+					Address: path.Join(uploadDir, file.Name()),
+					Size:    size,
+					MTime:   mtime,
+				})
 			}
 		}
+	}
+	if records == nil {
+		records = []fileRecord{}
 	}
 	c.JSON(http.StatusOK, records)
 }
 
 func deleteImagesHandler(c *gin.Context) {
-	// 确认要删除的目录
+	// 带 name 参数删单个文件，不带 name 则删全部
+	name := c.Query("name")
 	dirPath := uploadDir
-
-	// 删除目录及其内容
+	if name != "" {
+		// 防目录遍历：只取 basename，拼接后校验确实在 uploadDir 内
+		clean := filepath.Clean(name)
+		if clean == "." || clean == ".." || strings.Contains(clean, "/") || strings.Contains(clean, "\\") || strings.HasPrefix(clean, "..") {
+			c.String(http.StatusBadRequest, "invalid file name")
+			return
+		}
+		full := filepath.Join(dirPath, clean)
+		info, err := os.Stat(full)
+		if err != nil || info.IsDir() {
+			c.String(http.StatusNotFound, "file not found: " + name)
+			return
+		}
+		if err := os.Remove(full); err != nil {
+			c.String(http.StatusInternalServerError, "delete failed: "+err.Error())
+			return
+		}
+		c.String(http.StatusOK, "deleted: " + name)
+		return
+	}
+	// 删除目录及其内容（全部）
 	err := os.RemoveAll(dirPath)
 	if err != nil {
 		c.String(http.StatusInternalServerError, "Failed to delete files: %v", err)
 		return
 	}
-
 	// 返回成功响应
 	c.String(http.StatusOK, "All files deleted successfully")
 }
