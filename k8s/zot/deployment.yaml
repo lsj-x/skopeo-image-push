@@ -1,0 +1,62 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: zot
+  namespace: skopeo-image-push
+  labels:
+    app: zot
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: zot
+  template:
+    metadata:
+      labels:
+        app: zot
+    spec:
+      containers:
+        - name: zot
+          image: lsj171/zot:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 5000
+              name: http
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          volumeMounts:
+            - name: zot-config
+              mountPath: /etc/zot/config.json
+              subPath: config.json
+            - name: zot-htpasswd
+              mountPath: /etc/zot/htpasswd
+              subPath: htpasswd
+            - name: zot-data
+              mountPath: /var/lib/zot
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 5000
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 5000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+      volumes:
+        - name: zot-config
+          configMap:
+            name: zot-config
+        - name: zot-htpasswd
+          secret:
+            secretName: zot-htpasswd
+        - name: zot-data
+          persistentVolumeClaim:
+            claimName: zot-data

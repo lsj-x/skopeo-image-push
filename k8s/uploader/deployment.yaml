@@ -1,0 +1,55 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: skopeo-image-push
+  namespace: skopeo-image-push
+  labels:
+    app: skopeo-image-push
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: skopeo-image-push
+  template:
+    metadata:
+      labels:
+        app: skopeo-image-push
+    spec:
+      containers:
+        - name: skopeo-image-push
+          image: skopeo-image-push:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8088
+              name: http
+          env:
+            - name: ROOT
+              value: "."
+            - name: TMP_DIR
+              value: "tmp"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          volumeMounts:
+            - name: uploads
+              mountPath: /app/uploads
+          livenessProbe:
+            httpGet:
+              path: /static/
+              port: 8088
+            initialDelaySeconds: 5
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /static/
+              port: 8088
+            initialDelaySeconds: 3
+            periodSeconds: 10
+      volumes:
+        - name: uploads
+          persistentVolumeClaim:
+            claimName: uploads-data

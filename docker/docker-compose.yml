@@ -1,0 +1,39 @@
+services:
+  # ------------------------------------------------------------
+  # zot —— OCI Registry（可选，作为镜像存储后端一起启动）
+  # ------------------------------------------------------------
+  zot:
+    image: lsj171/zot:latest
+    container_name: zot
+    ports:
+      - "5000:5000"
+      - "8081:8080"
+    volumes:
+      - ./zot/config.json:/etc/zot/config.json:ro
+      - zot-data:/var/lib/zot
+    restart: unless-stopped
+
+  # ------------------------------------------------------------
+  # skopeo-image-push —— 镜像 UI 上传工具（服务端 skopeo 推送）
+  #   浏览器上传 tar -> 服务端容器内 skopeo copy -> 目标 Registry
+  # ------------------------------------------------------------
+  skopeo-image-push:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: skopeo-image-push:latest
+    container_name: skopeo-image-push
+    ports:
+      - "${PORT:-8088}:8088"
+    volumes:
+      - uploads:/app/uploads
+    restart: unless-stopped
+    # 如目标 registry 也是容器且在同一网络，可直接用容器名/服务名访问
+    depends_on:
+      - zot
+
+volumes:
+  zot-data:
+    driver: local
+  uploads:
+    driver: local

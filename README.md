@@ -16,21 +16,101 @@
 - 常用离线镜像包下载: [nginx、mysql、echo-server](https://github.com/lsj-x/skopeo-image-push/releases/latest)
 
 
-**项目运行**
+**项目运行（方式一：直接运行/二进制）**
 
 - **linux**: ./skopeo-image-push server --port=8088
 - **windows**: ./skopeo-image-push.exe server --port=8088
-- **docker**: mkdir -p /data/uploads && chmod -R 777 /data/uploads && docker run -d --name skopeo-image-push -p 8088:8088 -v /data/uploads:/app/uploads skopeo-image-push:latest
-- **k8s**: kubectl apply -f ./deploy.yaml
 
-## 2.2 功能
+## 2.2 部署（三种方式，推荐用 scripts/deploy.sh）
+
+> 一键部署脚本参考同仓库 oci-image-uploader 的工程化方案，支持 docker / compose / k8s 三种模式。
+
+### 方式一：Docker 单机运行
+
+```bash
+# 构建并运行（默认端口 8088）
+./scripts/deploy.sh docker
+
+# 自定义端口
+./scripts/deploy.sh docker --port 9090
+```
+
+等价命令：
+```bash
+docker build -t skopeo-image-push:latest .
+docker run -d --name skopeo-image-push --restart unless-stopped \
+  -p 8088:8088 -v skopeo-image-push-uploads:/app/uploads skopeo-image-push:latest
+# 访问：http://localhost:8088/static/
+```
+
+### 方式二：Docker Compose 一键（前端 + zot Registry）
+
+```bash
+./scripts/deploy.sh compose
+# 或
+cd docker && docker compose up -d --build
+
+# 访问：
+#   前端上传页: http://localhost:8088/static/
+#   zot API:    http://localhost:5000/v2/_catalog
+```
+
+### 方式三：Kubernetes
+
+```bash
+# 需要 kubectl 且集群就绪
+./scripts/deploy.sh k8s
+
+# 指定命名空间 / 镜像标签 / zot 密码
+./scripts/deploy.sh k8s --namespace prod --tag registry.example.com/skopeo-image-push:v1.0 --zot-pass mysecret
+
+# 访问：
+#   kubectl port-forward -n skopeo-image-push svc/skopeo-image-push 8088:8088
+#   然后访问 http://localhost:8088/static/
+```
+
+### deploy.sh 参数总览
+
+| 参数 | 说明 | 默认 |
+|------|------|------|
+| `docker\|compose\|k8s` | 部署模式 | docker |
+| `--port N` | 宿主机端口（docker/compose） | 8088 |
+| `--namespace NS` | K8s 命名空间 | skopeo-image-push |
+| `--tag TAG` | 镜像标签 | skopeo-image-push:latest |
+| `--registry REG` | 镜像仓库前缀 | (空) |
+| `--zot-user U` | zot 用户名（k8s） | admin |
+| `--zot-pass P` | zot 密码（k8s） | admin123 |
+
+### 目录结构
+
+```
+skopeo-image-push/
+├── Dockerfile            # 构建镜像（含 skopeo）
+├── docker/
+│   ├── docker-compose.yml # 前端 + zot 一键
+│   └── zot/config.json    # zot 配置
+├── k8s/
+│   ├── namespace.yaml
+│   ├── zot/              # zot 的 K8s 清单
+│   └── uploader/         # 前端服务的 K8s 清单（deployment/service/ingress/pvc）
+├── scripts/
+│   └── deploy.sh         # 一键部署脚本
+├── web/                  # Go 前端 + 服务端
+│   ├── public.go         # HTTP/WebSocket 服务
+│   └── index.html        # 上传页面
+├── pkg/push/             # 上传逻辑
+├── cmd/                  # CLI 命令
+└── README.md
+```
+
+## 2.3 功能
 
 - 浏览器上传离线镜像包（docker save / skopeo 导出的 tar）
 - 服务端调用 **skopeo copy** 推送，支持 **docker-archive 和 OCI** 两种格式
 - 兼容 harbor / 阿里云 / 华为云 / Docker Hub（skopeo 自动处理认证）
 - 支持UI模式和命令行两种模式
 
-## 2.3 如何制作离线镜像包
+## 2.4 如何制作离线镜像包
 
 > [tip] 也可以参考[github-action](./github/workflows/go-binary-release.yml)里面写入需要拉取的镜像，自动通过release发布离线包(这个后续会单独提供一个分支做这个)
 
