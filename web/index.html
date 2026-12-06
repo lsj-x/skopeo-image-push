@@ -764,17 +764,75 @@
       document.getElementById('dropZone').style.background = '#fff7ed';
     }
 
+    // 同名冲突三选一：返回 'overwrite'(覆盖) / 'rename'(改名) / 'cancel'(取消) / null(无冲突直接传)
+    async function checkSameNameConflict(filename) {
+      let exists = false;
+      try {
+        const resp = await fetch('/files');
+        const data = await resp.json();
+        // /files 直接返回数组 [{name,address,size,mtime}]（不是 {files:[...]}）
+        const files = Array.isArray(data) ? data : (data.files || []);
+        exists = files.some(f => f.name === filename);
+      } catch (e) { return null; } // 查询失败不阻断，直接传
+      if (!exists) return null; // 无冲突，直接传
+      // 有同名，弹三选一（用 confirm 风格：覆盖=OK, 改名=Cancel 不行，用 prompt 三选一）
+      const msg = `upload 目录已存在同名文件「${filename}」。
+请输入：
+  1 = 覆盖（删除旧文件，传新的）
+  2 = 改名（自动加后缀 ${await generateUniqueName(filename)}）
+  0 = 取消上传`;
+      const choice = window.prompt(msg, '2');
+      if (choice === null) return 'cancel'; // 取消按钮/关闭
+      const c = choice.trim();
+      if (c === '1') return 'overwrite';
+      if (c === '2') return 'rename';
+      return 'cancel'; // 其他输入默认取消
+    }
+
+    // 生成不冲突的新文件名：nginx.tar → nginx-2.tar（递增直到不冲突）
+    async function generateUniqueName(filename) {
+      const dot = filename.lastIndexOf('.');
+      const base = dot > 0 ? filename.slice(0, dot) : filename;
+      const ext = dot > 0 ? filename.slice(dot) : '';
+      let exists = new Set();
+      try {
+        const resp = await fetch('/files');
+        const data = await resp.json();
+        const files = Array.isArray(data) ? data : (data.files || []);
+        exists = new Set(files.map(f => f.name));
+      } catch (e) {}
+      let n = 2;
+      while (exists.has(`${base}-${n}${ext}`)) n++;
+      return `${base}-${n}${ext}`;
+    }
+
     async function uploadSelectedFile() {
       const fileInput = document.getElementById('uploadFile');
       const file = fileInput.files[0];
       if (!file) return;
       if (uploadState.active) return;
 
-      const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
+      // 同名检测：upload 目录已有同名文件时，三选一（覆盖/改名/取消）
+      const action = await checkSameNameConflict(file.name);
+      if (!action) return; // 用户取消
+      // 决定上传文件名 + 覆盖时清理旧文件
+      let uploadFile = file; // 后续分片逻辑用 uploadFile（覆盖=file，改名=新名 File）
+      if (action === 'rename') {
+        const newName = generateUniqueName(file.name);
+        uploadFile = new File([file], newName, { type: file.type });
+      } else if (action === 'overwrite') {
+        // 覆盖：删旧文件 + 清 .parts 残留
+        try {
+          await fetch(`/files?name=${encodeURIComponent(file.name)}`, { method: 'DELETE' });
+          await fetch(`/upload/parts-clean?filename=${encodeURIComponent(file.name)}`, { method: 'DELETE' });
+        } catch (e) {}
+      }
+
+      const totalChunks = Math.ceil(uploadFile.size / CHUNK_SIZE);
       uploadState = {
-        active: true, paused: false, cancelled: false, file,
+        active: true, paused: false, cancelled: false, file: uploadFile,
         xhr: null, startedAt: Date.now(), elapsedMs: 0, lastTickAt: Date.now(),
-        uploadedBytes: 0, totalBytes: file.size, windowBytes: 0, windowStart: Date.now(),
+        uploadedBytes: 0, totalBytes: uploadFile.size, windowBytes: 0, windowStart: Date.now(),
         speedBps: 0, timer: null, totalChunks
       };
       setUploadUI('准备上传...');
@@ -782,7 +840,7 @@
 
       try {
         // query resume info
-        const resumeResp = await fetch(`/upload/resume?filename=${encodeURIComponent(file.name)}`);
+        const resumeResp = await fetch(`/upload/resume?filename=${encodeURIComponent(uploadFile.name)}`);
         const resumeData = await resumeResp.json();
         const uploadedSet = new Set((resumeData && resumeData.uploaded) ? resumeData.uploaded : []);
         // compute already uploaded bytes (approx; last chunk may be smaller)
@@ -790,7 +848,7 @@
         for (let i = 0; i < totalChunks; i++) {
           if (uploadedSet.has(i)) {
             const start = i * CHUNK_SIZE;
-            const end = Math.min(file.size, start + CHUNK_SIZE);
+            const end = Math.min(uploadFile.size, start + CHUNK_SIZE);
             already += (end - start);
           }
         }
@@ -846,11 +904,11 @@
         if (uploadState.uploadedSet && uploadState.uploadedSet.has(i)) continue;
 
         const start = i * CHUNK_SIZE;
-        const end = Math.min(file.size, start + CHUNK_SIZE);
-        const blob = file.slice(start, end);
+        const end = Math.min(uploadFile.size, start + CHUNK_SIZE);
+        const blob = uploadFile.slice(start, end);
         const formData = new FormData();
-        formData.append('file', blob, file.name + '.part');
-        formData.append('filename', file.name);
+        formData.append('file', blob, uploadFile.name + '.part');
+        formData.append('filename', uploadFile.name);
         formData.append('index', String(i));
         formData.append('total', String(totalChunks));
 

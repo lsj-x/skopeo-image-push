@@ -51,6 +51,7 @@ func Server(port string) {
 	r.POST("/upload/chunk", uploadChunkHandler)
 	r.GET("/upload/resume", uploadResumeHandler)
 	r.POST("/upload/complete", uploadCompleteHandler)
+	r.DELETE("/upload/parts-clean", uploadPartsCleanHandler)
 	r.GET("/files", getImagesHandler)
 	r.DELETE("/files", deleteImagesHandler)
 
@@ -253,6 +254,22 @@ func uploadCompleteHandler(c *gin.Context) {
 	}
 	os.RemoveAll(dir)
 	c.JSON(http.StatusOK, gin.H{"ok": true, "size": written, "filename": filename})
+}
+
+// uploadPartsCleanHandler 清理未完成的分片残留（覆盖同名前调用）
+// DELETE /upload/parts-clean?filename=xxx
+func uploadPartsCleanHandler(c *gin.Context) {
+	filename, err := sanitizeUploadFilename(c.Query("filename"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "非法文件名"})
+		return
+	}
+	dir := partsDirFor(filename)
+	if err := os.RemoveAll(dir); err != nil {
+		c.JSON(http.StatusOK, gin.H{"ok": true, "cleaned": false}) // 不存在也不算失败
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "cleaned": true, "filename": filename})
 }
 
 func getImagesHandler(c *gin.Context) {
