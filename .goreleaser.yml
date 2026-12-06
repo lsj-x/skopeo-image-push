@@ -1,11 +1,11 @@
-project_name: docker-tar-push-ui
+project_name: skopeo-image-push
 
 before:
   hooks:
     - go mod tidy
 
 builds:
-  - binary: docker-tar-push-ui
+  - binary: skopeo-image-push
     main: .
     env:
       - CGO_ENABLED=0

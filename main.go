@@ -1,6 +1,6 @@
 package main
 
-import "docker-tar-push-ui/cmd"
+import "skopeo-image-push/cmd"
 
 func main() {
 	cmd.Execute()

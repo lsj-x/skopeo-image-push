@@ -1,7 +1,6 @@
 package web
 
 import (
-	"docker-tar-push-ui/pkg/push"
 	"embed"
 	"fmt"
 	"net/http"
@@ -136,27 +135,43 @@ func handleCommand(s *melody.Session, command string) error {
 
 	switch cmd {
 	case "docker-tar-push":
-		if len(parts) < 7 {
-			return s.Write([]byte("请参考：docker-tar-push 镜像包 镜像前缀 镜像地址 账号 密码 ture\n")) // 发送帮助信息
+		// 新命令格式：docker-tar-push 镜像包 仓库地址 前缀 镜像名 tag 账号 密码 skipSSL
+		if len(parts) < 9 {
+			return s.Write([]byte("请参考：docker-tar-push 镜像包 仓库地址 前缀 镜像名 tag 账号 密码 skipSSL\n"))
 		}
-		log.Infof("离线镜像包: %s\n", parts[1])
-		log.Infof("镜像仓库地址: %s\n", parts[2])
-		log.Infof("镜像前缀: %s\n", parts[3])
-		log.Infof("账号: %s\n", parts[4])
-		// log.Infof("密码: %s\n", parts[5])
-		log.Infof("跳过HTTPS验证: %s\n", parts[6])
+		tarFile := parts[1]
+		registry := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(parts[2], "https://"), "http://"), "/")
+		prefix := parts[3]
+		image := parts[4]
+		tag := parts[5]
+		username := parts[6]
+		password := parts[7]
+		skipSSL := parts[8]
+
+		log.Infof("离线镜像包: %s\n", tarFile)
+		log.Infof("目标镜像: %s/%s/%s:%s\n", registry, prefix, image, tag)
+
+		// 构造 skopeo copy 命令（服务端容器内调用，替代手写推送逻辑）
+		tlsVerify := "true"
+		if skipSSL == "true" {
+			tlsVerify = "false"
+		}
+		dest := fmt.Sprintf("docker://%s/%s/%s:%s", registry, prefix, image, tag)
+		skopeoArgs := []string{
+			"copy",
+			"--dest-tls-verify=" + tlsVerify,
+			"--dest-creds", username + ":" + password,
+			"docker-archive:" + tarFile,
+			dest,
+		}
 		go func() {
 			s.Set("taskInProgress", true)
 			defer s.Set("taskInProgress", false)
-			skipSSLVerify := false
-			if parts[6] == "true" {
-				skipSSLVerify = true
+			if err := executeDockerTarPush(s, append([]string{"skopeo"}, skopeoArgs...)); err != nil {
+				s.Write([]byte("[ERROR] " + err.Error() + "\n"))
 			}
-
-			imagePush := push.NewImagePush(parts[1], parts[2], parts[3], parts[4], parts[5], skipSSLVerify, s)
-			imagePush.Push()
 		}()
-		return s.Write([]byte("推送中\n")) // 发送帮助信息
+		return s.Write([]byte("推送中\n"))
 	case "ls":
 		return s.Write([]byte(listFiles(uploadDir)))
 	case "help":
@@ -179,7 +194,7 @@ func help() string {
 Available commands:
 - help: Show this help message
 - ls: List files in the upload directory
-- docker-tar-push <args>: Execute docker-tar-push with the provided arguments
+- docker-tar-push <args>: Execute docker-tar-push with the provided arguments (镜像包 仓库地址 前缀 镜像名 tag 账号 密码 skipSSL)
 - exit: 退出上一个命令
 `
 }
@@ -202,7 +217,7 @@ func listFiles(dir string) []byte {
 func executeDockerTarPush(s *melody.Session, runArgs []string) error {
 	//TODO 解决这里卡死的问题
 	// 分割命令和参数
-	// runArgs := []string{"C:\\Users\\User\\go\\src\\mq.code.sangfor.org\\12626\\docker-tar-push-ui\\docker-tar-push.exe"} // 假设 docker-tar-push.exe 在当前目录下
+	// runArgs := []string{"skopeo-image-push"} // 通过 skopeo copy 上传
 	// // if runtime.GOOS == "windows" {
 	// // 	log.Infof("Windows")
 	// // 	cmd = exec.Command("C:\\Windows\\System32\\cmd.exe") // Windows 使用 cmd

@@ -3,7 +3,7 @@ name: Bug report
 about: 提交bug以改进项目~
 title: ''
 labels: bug
-assignees: 404name
+assignees: lsj-x
 
 ---
 

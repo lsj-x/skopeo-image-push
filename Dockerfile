@@ -14,6 +14,9 @@ RUN go build -o /app/main . && \
 # 第二阶段：运行阶段
 FROM alpine:latest
 
+# 安装 skopeo（服务端容器内用于镜像上传）
+RUN apk add --no-cache skopeo
+
 # 设置工作目录
 WORKDIR /app
 

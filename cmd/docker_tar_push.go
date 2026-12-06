@@ -1,7 +1,7 @@
 package cmd
 
 import (
-	"docker-tar-push-ui/pkg/push"
+	"skopeo-image-push/pkg/push"
 
 	"github.com/silenceper/log"
 	"github.com/spf13/cobra"

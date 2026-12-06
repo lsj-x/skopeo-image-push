@@ -1,30 +1,33 @@
-# 一、镜像UI上传工具 
+# 一、镜像UI上传工具（skopeo 版）
 
 > - 背景：[open：在Harbor UI界面实现镜像上传/下载](https://github.com/goharbor/harbor/issues/17028) + [由监管要求下架 dockerhub 镜像](https://www.geekery.cn/free-service/docker-hub-mirror.html) 
 > - 想法：解决小白在不熟悉docker、不会代理拉取镜像或者内网情况下上传镜像的问题
 > - 思路：简单通过已有的离线镜像包([如何制作/获取离线镜像包](#))，直接通过UI上传
+> - 上传方式：服务端容器内调用 **skopeo** 工具推送（支持 docker-archive + OCI 双格式，兼容 Harbor / 阿里云 / 华为云 / Docker Hub）
 
-![](./docs/docker-tar-push-ui.jpg)
+![](./docs/skopeo-image-push.jpg)
 
 # 二、项目使用和注意
 
 ## 2.1 运行项目
 
 **资源下载**
-- 二进制工具下载: [docker-tar-push-ui](https://github.com/404name/docker-tar-push-ui/releases/latest)
-- 常用离线镜像包下载: [nginx、mysql、echo-server](https://github.com/404name/docker-tar-push-ui/releases/latest)
+- 二进制工具下载: [skopeo-image-push](https://github.com/lsj-x/skopeo-image-push/releases/latest)
+- 常用离线镜像包下载: [nginx、mysql、echo-server](https://github.com/lsj-x/skopeo-image-push/releases/latest)
 
 
 **项目运行**
 
-- **linux**: ./docker-tar-push-ui server --port=8088
-- **windows**: ./docker-tar-push-ui.exe server --port=8088
-- **docker**: mkdir -p /data/uploads && chmod -R 777 /data/uploads && docker run -d --name docker-tar-push-ui -p 8088:8088 -v /data/uploads:/app/uploads 404name/docker-tar-push-ui:latest
+- **linux**: ./skopeo-image-push server --port=8088
+- **windows**: ./skopeo-image-push.exe server --port=8088
+- **docker**: mkdir -p /data/uploads && chmod -R 777 /data/uploads && docker run -d --name skopeo-image-push -p 8088:8088 -v /data/uploads:/app/uploads skopeo-image-push:latest
 - **k8s**: kubectl apply -f ./deploy.yaml
 
 ## 2.2 功能
 
-- 支持上传harbor / 阿里云
+- 浏览器上传离线镜像包（docker save / skopeo 导出的 tar）
+- 服务端调用 **skopeo copy** 推送，支持 **docker-archive 和 OCI** 两种格式
+- 兼容 harbor / 阿里云 / 华为云 / Docker Hub（skopeo 自动处理认证）
 - 支持UI模式和命令行两种模式
 
 ## 2.3 如何制作离线镜像包
@@ -44,8 +47,8 @@
 # 三、项目开发和维护
 
 **提交issue**
-- 提交bug：https://github.com/404name/docker-tar-push-ui/issues/new/choose
-- 提交需求：https://github.com/404name/docker-tar-push-ui/issues/new/choose
+- 提交bug：https://github.com/lsj-x/skopeo-image-push/issues/new/choose
+- 提交需求：https://github.com/lsj-x/skopeo-image-push/issues/new/choose
 
 
 **本地开发**
@@ -53,8 +56,8 @@
 - go mod tidy
 - go run ./ server
 
-- docker build -t docker-tar-push-ui:latest  .
-- docker run -d --name docker-tar-push-ui -p 8088:8088 docker-tar-push-ui:latest
+- docker build -t skopeo-image-push:latest  .
+- docker run -d --name skopeo-image-push -p 8088:8088 skopeo-image-push:latest
 
 
 **实现热加载**
@@ -98,14 +101,14 @@
 
 **contributors**
 
-<a href="https://github.com/404name/docker-tar-push-ui/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=404name/docker-tar-push-ui" />
+<a href="https://github.com/lsj-x/skopeo-image-push/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=lsj-x/skopeo-image-push" />
 </a>
 
 ## Star History Chart
 
 
-[![Star History Chart](https://api.star-history.com/svg?repos=404name/docker-tar-push-ui&type=Date)](https://star-history.com/#404name/docker-tar-push-ui&Date)
+[![Star History Chart](https://api.star-history.com/svg?repos=lsj-x/skopeo-image-push&type=Date)](https://star-history.com/#lsj-x/skopeo-image-push&Date)
 
 ## License
 

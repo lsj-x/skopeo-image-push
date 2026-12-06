@@ -1,4 +1,4 @@
-module docker-tar-push-ui
+module skopeo-image-push
 
 go 1.22
 

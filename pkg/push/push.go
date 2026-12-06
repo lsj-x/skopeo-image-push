@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"docker-tar-push-ui/pkg/util"
+	"skopeo-image-push/pkg/util"
 
 	"github.com/docker/distribution"
 	"github.com/docker/distribution/manifest/schema2"

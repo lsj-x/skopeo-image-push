@@ -1,7 +1,7 @@
 package cmd
 
 import (
-	"docker-tar-push-ui/web"
+	"skopeo-image-push/web"
 
 	"github.com/spf13/cobra"
 )
