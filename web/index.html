@@ -145,7 +145,13 @@
     <!-- ======================= 左侧导航 ======================= -->
     <aside class="sidebar">
       <div class="brand flex items-center gap-3">
-        <div class="logo">⬡</div>
+        <div class="logo">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2 3 7l9 5 9-5-9-5z"/>
+            <path d="M3 12l9 5 9-5"/>
+            <path d="M3 17l9 5 9-5"/>
+          </svg>
+        </div>
         <div>
           <div class="title">skopeo-image-push</div>
           <div class="sub">镜像上传 · 可视化管理</div>
@@ -193,7 +199,13 @@
               </div>
               <div id="dropZone" class="dropzone" onclick="document.getElementById('uploadFile').click()">
                 <input type="file" name="uploadFile" id="uploadFile" class="hidden" onchange="handleFileSelect(event)">
-                <div class="dz-ico">📦</div>
+                <div class="dz-ico">
+                  <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="#4f46e5" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.2"/>
+                    <polyline points="12 12 12 21"/>
+                    <polyline points="8 16 12 12 16 16"/>
+                  </svg>
+                </div>
                 <p id="dropZoneText" class="dz-text">拖拽文件到这里，或点击选择</p>
                 <button type="button" id="uploadButton" class="btn btn-primary mt-4">选择文件</button>
               </div>
@@ -411,7 +423,7 @@
       { question: "401 UNAUTHORIZED 如何解决", answer: "传入正确的账号密码即可，或者确保镜像前缀对应的镜像仓库项目存在" },
       { question: "镜像前缀、镜像仓库、命名空间、项目组是什么概念?", answer: "- 这些都是同一个东西，不同平台名称不同，可理解为镜像存放的父级单位\n- 类似 OSS 存储需要提前创建 bucket；镜像仓库也需要指定一个提前创建好的项目名\n- 例：10.113.66.245/library/traefik/whoami:v1.10 中，library 就是项目/镜像前缀，需提前创建" },
       { question: "x509 certificate signed by unknown authority 如何解决", answer: "选择跳过 SSL 验证即可" },
-      { question: "如何使用该工具？", answer: "1. 先上传镜像包\n2. 填写镜像仓库地址、账号、密码等配置（可保存，方便下次使用）\n3. 点击"上传镜像包"按钮，等待上传成功，结果通过终端查看" },
+      { question: "如何使用该工具？", answer: "1. 先上传镜像包\n2. 填写镜像仓库地址、账号、密码等配置（可保存，方便下次使用）\n3. 点击「上传镜像包」按钮，等待上传成功，结果通过终端查看" },
       { question: "上传后的镜像如何查看？", answer: "上传成功后，可在上传记录表格中查看镜像名字和镜像地址" },
       { question: "终端目前能提供什么功能", answer: "查看日志为主，也可以手动敲命令（如 image-push）上传镜像，更多功能后续开放" },
       { question: "文件里面带有空格或者特殊字符解析失败怎么办", answer: "重命名，去除空格和特殊字符" }
