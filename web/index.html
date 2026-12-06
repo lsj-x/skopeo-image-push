@@ -369,8 +369,8 @@
           <table class="table" id="recordTable">
             <thead>
               <tr>
-                <th>镜像名字</th>
-                <th>镜像地址</th>
+                <th>镜像包名字</th>
+                <th>镜像文件目录</th>
               </tr>
             </thead>
             <tbody></tbody>
@@ -424,7 +424,7 @@
       { question: "镜像前缀、镜像仓库、命名空间、项目组是什么概念?", answer: "- 这些都是同一个东西，不同平台名称不同，可理解为镜像存放的父级单位\n- 类似 OSS 存储需要提前创建 bucket；镜像仓库也需要指定一个提前创建好的项目名\n- 例：10.113.66.245/library/traefik/whoami:v1.10 中，library 就是项目/镜像前缀，需提前创建" },
       { question: "x509 certificate signed by unknown authority 如何解决", answer: "选择跳过 SSL 验证即可" },
       { question: "如何使用该工具？", answer: "1. 先上传镜像包\n2. 填写镜像仓库地址、账号、密码等配置（可保存，方便下次使用）\n3. 点击「上传镜像包」按钮，等待上传成功，结果通过终端查看" },
-      { question: "上传后的镜像如何查看？", answer: "上传成功后，可在上传记录表格中查看镜像名字和镜像地址" },
+      { question: "上传后的镜像如何查看？", answer: "上传成功后，可在上传记录表格中查看镜像包名字和镜像文件目录" },
       { question: "终端目前能提供什么功能", answer: "查看日志为主，也可以手动敲命令（如 image-push）上传镜像，更多功能后续开放" },
       { question: "文件里面带有空格或者特殊字符解析失败怎么办", answer: "重命名，去除空格和特殊字符" }
     ];
