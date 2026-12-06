@@ -80,6 +80,14 @@
     }
     .input:focus, .select:focus { border-color: var(--brand); box-shadow: 0 0 0 3px rgba(79,70,229,.12); }
 
+    /* 紧凑表单（目标仓库配置区用） */
+    .compact .field { margin-bottom: 8px; }
+    .compact .field label { margin-bottom: 3px; font-size: 11px; }
+    .compact .input, .compact .select { padding: 6px 9px; font-size: 12px; border-radius: 6px; }
+    .compact .input[type="file"] { padding: 4px 6px; }
+    .compact input[type="checkbox"] { width: 15px; height: 15px; }
+    .compact .text-sm { font-size: 12px; }
+
     /* 按钮 */
     .btn {
       display: inline-flex; align-items: center; justify-content: center; gap: 7px;
@@ -193,7 +201,7 @@
 
         <div class="grid gap-6 lg:grid-cols-6">
           <!-- 左侧：上传 + 表单 -->
-          <div class="lg:col-span-2 space-y-6">
+          <div class="lg:col-span-2 compact space-y-4">
             <div class="card card-pad">
               <div class="card-title">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#4f46e5" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
