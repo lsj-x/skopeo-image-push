@@ -2,6 +2,7 @@ package web
 
 import (
 	"embed"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -45,6 +46,12 @@ func Server(port string) {
 	r.POST("/upload", uploadHandler)
 	r.GET("/files", getImagesHandler)
 	r.DELETE("/files", deleteImagesHandler)
+
+	// --- 对标 skopeo 的 REST API（镜像管理） ---
+	r.GET("/api/tags", apiListTags)      // skopeo list-tags
+	r.POST("/api/inspect", apiInspect)   // skopeo inspect
+	r.POST("/api/copy", apiCopy)         // skopeo copy (registry->registry)
+	r.POST("/api/delete", apiDelete)     // skopeo delete
 
 	// WebSocket 路由
 	m := melody.New() // melody用于实现WebSocket功能
@@ -111,6 +118,200 @@ func deleteImagesHandler(c *gin.Context) {
 
 	// 返回成功响应
 	c.String(http.StatusOK, "All files deleted successfully")
+}
+
+// ======================= 对标 skopeo 的 REST API =======================
+// 统一的 skopeo 执行帮助：返回 stdout 字符串（含 stderr 合并到 error）
+func runSkopeo(args []string) (string, error) {
+	cmd := exec.Command("skopeo", args...)
+	var stdout, stderr strings.Builder
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("skopeo %s failed: %s", strings.Join(args, " "), strings.TrimSpace(stderr.String()))
+	}
+	return stdout.String(), nil
+}
+
+// 构造带认证的 docker:// 镜像地址 + 公共参数
+func skopeoDest(registry, user, pass string) (string, string) {
+	r := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(registry, "https://"), "http://"), "/")
+	creds := ""
+	if user != "" || pass != "" {
+		creds = user + ":" + pass
+	}
+	return r, creds
+}
+
+// GET /api/tags?registry=&image=&user=&pass=&tls=  -> skopeo list-tags
+func apiListTags(c *gin.Context) {
+	registry := c.Query("registry")
+	image := c.Query("image")
+	user := c.Query("user")
+	pass := c.Query("pass")
+	tls := c.DefaultQuery("tls", "false")
+
+	if registry == "" || image == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "缺少 registry 或 image"})
+		return
+	}
+	r, creds := skopeoDest(registry, user, pass)
+	args := []string{"list-tags", "--tls-verify=" + tls}
+	if creds != "" {
+		args = append(args, "--creds", creds)
+	}
+	args = append(args, fmt.Sprintf("docker://%s/%s", r, image))
+
+	out, err := runSkopeo(args)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	// skopeo list-tags 输出 JSON
+	var result map[string]interface{}
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		c.JSON(http.StatusOK, gin.H{"raw": out})
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
+// POST /api/inspect {registry,image,tag,user,pass,tls} -> skopeo inspect
+func apiInspect(c *gin.Context) {
+	var req struct {
+		Registry string `json:"registry"`
+		Image    string `json:"image"`
+		Tag      string `json:"tag"`
+		User     string `json:"user"`
+		Pass     string `json:"pass"`
+		TLS      string `json:"tls"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求体错误: " + err.Error()})
+		return
+	}
+	if req.Registry == "" || req.Image == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "缺少 registry 或 image"})
+		return
+	}
+	r, creds := skopeoDest(req.Registry, req.User, req.Pass)
+	if req.TLS == "" {
+		req.TLS = "false"
+	}
+	ref := fmt.Sprintf("%s/%s", r, req.Image)
+	if req.Tag != "" {
+		ref += ":" + req.Tag
+	}
+	args := []string{"inspect", "--tls-verify=" + req.TLS}
+	if creds != "" {
+		args = append(args, "--creds", creds)
+	}
+	args = append(args, fmt.Sprintf("docker://%s", ref))
+
+	out, err := runSkopeo(args)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	var result map[string]interface{}
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		c.JSON(http.StatusOK, gin.H{"raw": out})
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
+// POST /api/copy {src..., dst..., tls} -> skopeo copy (registry->registry)
+// 异步执行，返回任务 id；进度可后续扩展
+func apiCopy(c *gin.Context) {
+	var req struct {
+		SrcRegistry string `json:"srcRegistry"`
+		SrcImage    string `json:"srcImage"`
+		SrcTag      string `json:"srcTag"`
+		SrcUser     string `json:"srcUser"`
+		SrcPass     string `json:"srcPass"`
+		DstRegistry string `json:"dstRegistry"`
+		DstImage    string `json:"dstImage"`
+		DstTag      string `json:"dstTag"`
+		DstUser     string `json:"dstUser"`
+		DstPass     string `json:"dstPass"`
+		TLS         string `json:"tls"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求体错误: " + err.Error()})
+		return
+	}
+	if req.SrcRegistry == "" || req.SrcImage == "" || req.DstRegistry == "" || req.DstImage == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "缺少源/目标 registry 或 image"})
+		return
+	}
+	sr, screds := skopeoDest(req.SrcRegistry, req.SrcUser, req.SrcPass)
+	dr, dcreds := skopeoDest(req.DstRegistry, req.DstUser, req.DstPass)
+	if req.TLS == "" {
+		req.TLS = "false"
+	}
+	srcRef := fmt.Sprintf("%s/%s", sr, req.SrcImage)
+	if req.SrcTag != "" {
+		srcRef += ":" + req.SrcTag
+	}
+	dstRef := fmt.Sprintf("%s/%s", dr, req.DstImage)
+	if req.DstTag != "" {
+		dstRef += ":" + req.DstTag
+	}
+
+	args := []string{"copy", "--all", "--src-tls-verify=" + req.TLS, "--dest-tls-verify=" + req.TLS}
+	if screds != "" {
+		args = append(args, "--src-creds", screds)
+	}
+	if dcreds != "" {
+		args = append(args, "--dest-creds", dcreds)
+	}
+	args = append(args, fmt.Sprintf("docker://%s", srcRef), fmt.Sprintf("docker://%s", dstRef))
+
+	// 同步执行并返回结果（registry->registry 通常较快；大镜像可后续改异步）
+	out, err := runSkopeo(args)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "message": "复制成功", "output": out})
+}
+
+// POST /api/delete {registry,image,tag,user,pass,tls} -> skopeo delete
+func apiDelete(c *gin.Context) {
+	var req struct {
+		Registry string `json:"registry"`
+		Image    string `json:"image"`
+		Tag      string `json:"tag"`
+		User     string `json:"user"`
+		Pass     string `json:"pass"`
+		TLS      string `json:"tls"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求体错误: " + err.Error()})
+		return
+	}
+	if req.Registry == "" || req.Image == "" || req.Tag == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "缺少 registry/image/tag"})
+		return
+	}
+	r, creds := skopeoDest(req.Registry, req.User, req.Pass)
+	if req.TLS == "" {
+		req.TLS = "false"
+	}
+	ref := fmt.Sprintf("%s/%s:%s", r, req.Image, req.Tag)
+	args := []string{"delete", "--tls-verify=" + req.TLS}
+	if creds != "" {
+		args = append(args, "--creds", creds)
+	}
+	args = append(args, fmt.Sprintf("docker://%s", ref))
+
+	out, err := runSkopeo(args)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "message": "删除成功", "output": out})
 }
 
 func handleCommand(s *melody.Session, command string) error {

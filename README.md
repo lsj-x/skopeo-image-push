@@ -108,6 +108,11 @@ skopeo-image-push/
 - 浏览器上传离线镜像包（docker save / skopeo 导出的 tar）
 - 服务端调用 **skopeo copy** 推送，支持 **docker-archive 和 OCI** 两种格式
 - 兼容 harbor / 阿里云 / 华为云 / Docker Hub（skopeo 自动处理认证）
+- **镜像管理（对标 skopeo，页面可视化 + 后台 skopeo 执行）**：
+  - **列出 Tag**（`skopeo list-tags`）：输入仓库地址+镜像名，展示全部 tag
+  - **查看详情**（`skopeo inspect`）：展示架构/OS/层数/digest/创建时间
+  - **复制/迁移**（`skopeo copy`）：registry → registry 一键搬镜像（跨仓库/跨环境）
+  - **删除镜像**（`skopeo delete`）：按 tag 删除（二次确认）
 - 支持UI模式和命令行两种模式
 
 ## 2.4 如何制作离线镜像包

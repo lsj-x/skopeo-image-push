@@ -149,6 +149,63 @@
             </div>
         </div>
     </section>
+
+    <!-- ======================= 镜像管理（对标 skopeo） ======================= -->
+    <section class="bg-gray-100 text-gray-800">
+        <div class="container p-2 mx-auto sm:p-4">
+            <h2 class="text-2xl font-semibold sm:text-4xl">镜像管理</h2>
+            <p class="mt-2 mb-4 text-gray-600">通过 skopeo 查看/复制/删除镜像（list-tags / inspect / copy / delete）</p>
+
+            <!-- 查询条件 -->
+            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 mb-3">
+                <fieldset>
+                    <label class="block text-sm mb-1">仓库地址</label>
+                    <input type="text" id="mgr-registry" placeholder="如 127.0.0.1:5000 或 registry.example.com" class="w-full border rounded-md p-2 border-gray-300 bg-white">
+                </fieldset>
+                <fieldset>
+                    <label class="block text-sm mb-1">镜像名</label>
+                    <input type="text" id="mgr-image" placeholder="如 library/nginx" class="w-full border rounded-md p-2 border-gray-300 bg-white">
+                </fieldset>
+                <fieldset>
+                    <label class="block text-sm mb-1">账号</label>
+                    <input type="text" id="mgr-user" placeholder="可选" class="w-full border rounded-md p-2 border-gray-300 bg-white">
+                </fieldset>
+                <fieldset>
+                    <label class="block text-sm mb-1">密码</label>
+                    <input type="password" id="mgr-pass" placeholder="可选" class="w-full border rounded-md p-2 border-gray-300 bg-white">
+                </fieldset>
+            </div>
+            <div class="flex items-center gap-4 mb-3">
+                <label class="flex items-center gap-2 text-sm">
+                    <input type="checkbox" id="mgr-tls" class="w-4 h-4"> 跳过 TLS 验证
+                </label>
+                <button type="button" onclick="mgrListTags()" class="py-2 px-4 font-semibold rounded text-white bg-blue-600 hover:bg-blue-700">列出 Tag</button>
+                <button type="button" onclick="mgrInspect()" class="py-2 px-4 font-semibold rounded text-white bg-purple-600 hover:bg-purple-700">查看详情</button>
+                <button type="button" onclick="mgrDelete()" class="py-2 px-4 font-semibold rounded text-white bg-red-600 hover:bg-red-700">删除镜像</button>
+            </div>
+
+            <!-- Tag 列表 -->
+            <div class="mb-4">
+                <div class="flex flex-wrap gap-2" id="mgr-taglist"></div>
+            </div>
+
+            <!-- 复制迁移 -->
+            <fieldset class="border border-gray-300 rounded-md p-3 bg-white mb-4">
+                <legend class="text-sm font-semibold px-2">复制 / 迁移镜像 (registry → registry)</legend>
+                <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3">
+                    <input type="text" id="mgr-src" placeholder="源: 127.0.0.1:5000/library/nginx:latest" class="w-full border rounded-md p-2 border-gray-300">
+                    <input type="text" id="mgr-src-creds" placeholder="源账号:密码(可选)" class="w-full border rounded-md p-2 border-gray-300">
+                    <input type="text" id="mgr-dst" placeholder="目标: 10.0.0.2:5000/library/nginx:latest" class="w-full border rounded-md p-2 border-gray-300">
+                    <input type="text" id="mgr-dst-creds" placeholder="目标账号:密码(可选)" class="w-full border rounded-md p-2 border-gray-300">
+                    <button type="button" onclick="mgrCopy()" class="py-2 px-4 font-semibold rounded text-white bg-green-600 hover:bg-green-700">执行复制</button>
+                </div>
+            </fieldset>
+
+            <!-- 结果输出 -->
+            <div class="bg-gray-900 text-green-400 rounded-md p-3 font-mono text-xs overflow-x-auto" id="mgr-output" style="min-height:80px; white-space:pre-wrap;">等待操作...</div>
+        </div>
+    </section>
+
     <div class="container p-2 mx-auto sm:p-4 text-gray-800">
         <div class="flex items-center justify-between">
             <h2 class="text-2xl font-semibold sm:text-4xl">上传记录</h2>
@@ -410,6 +467,129 @@
             }
             commandInput.value = `docker-tar-push ${imageFile} ${repo} ${prefix} ${image} ${tag} ${username} ${password} ${skipSSLVerify}`;
             sendCommand()
+        }
+
+        // ======================= 镜像管理（对标 skopeo） =======================
+        function mgrGetBase() {
+            return {
+                registry: document.getElementById('mgr-registry').value.trim(),
+                image: document.getElementById('mgr-image').value.trim(),
+                user: document.getElementById('mgr-user').value.trim(),
+                pass: document.getElementById('mgr-pass').value.trim(),
+                tls: document.getElementById('mgr-tls').checked ? 'false' : 'true'
+            }
+        }
+        function mgrOut(msg) {
+            document.getElementById('mgr-output').textContent = typeof msg === 'string' ? msg : JSON.stringify(msg, null, 2);
+        }
+        function mgrErr(e) {
+            const d = e && e.response && e.response.data ? e.response.data : e;
+            mgrOut('[错误] ' + (d && d.error ? d.error : (d && d.message ? d.message : JSON.stringify(d))));
+        }
+        // 列出 tag
+        function mgrListTags() {
+            const b = mgrGetBase();
+            if (!b.registry || !b.image) { mgrOut('请填写仓库地址和镜像名'); return; }
+            const p = new URLSearchParams({ registry: b.registry, image: b.image, user: b.user, pass: b.pass, tls: b.tls });
+            mgrOut('正在列出 tag...');
+            axios.get('/api/tags?' + p.toString())
+                .then(res => {
+                    const tags = res.data.Tags || [];
+                    const box = document.getElementById('mgr-taglist');
+                    box.innerHTML = '';
+                    if (!tags.length) { box.innerHTML = '<span class="text-gray-500">无 tag</span>'; }
+                    tags.forEach(t => {
+                        const b2 = document.createElement('button');
+                        b2.textContent = t;
+                        b2.className = 'px-3 py-1 rounded bg-gray-200 hover:bg-blue-100 text-sm';
+                        b2.onclick = () => { mgrInspectTag(t); };
+                        box.appendChild(b2);
+                    });
+                    mgrOut('共 ' + tags.length + ' 个 tag：' + (res.data.Repository || ''));
+                })
+                .catch(mgrErr);
+        }
+        // 查看详情（默认 tag 为空=最新）
+        function mgrInspect() {
+            const b = mgrGetBase();
+            if (!b.registry || !b.image) { mgrOut('请填写仓库地址和镜像名'); return; }
+            mgrInspectTag('');
+        }
+        function mgrInspectTag(tag) {
+            const b = mgrGetBase();
+            mgrOut('正在获取详情...');
+            axios.post('/api/inspect', { registry: b.registry, image: b.image, tag: tag, user: b.user, pass: b.pass, tls: b.tls })
+                .then(res => {
+                    const d = res.data;
+                    const pretty = {
+                        RepoTags: d.RepoTags,
+                        Architecture: d.Architecture,
+                        Os: d.Os,
+                        Variant: d.Variant || '',
+                        Digest: d.Digest,
+                        Created: d.Created,
+                        DockerVersion: d.DockerVersion || '',
+                        LayerCount: (d.Layers || []).length,
+                        Layers: d.Layers
+                    };
+                    mgrOut(JSON.stringify(pretty, null, 2));
+                })
+                .catch(mgrErr);
+        }
+        // 删除镜像
+        function mgrDelete() {
+            const b = mgrGetBase();
+            if (!b.registry || !b.image) { mgrOut('请填写仓库地址和镜像名'); return; }
+            const tag = prompt('输入要删除的 tag（留空=最新）：');
+            if (tag === null) return;
+            if (!confirm('确认删除 ' + b.registry + '/' + b.image + ':' + (tag || 'latest') + ' ？此操作不可恢复！')) return;
+            mgrOut('正在删除...');
+            axios.post('/api/delete', { registry: b.registry, image: b.image, tag: tag, user: b.user, pass: b.pass, tls: b.tls })
+                .then(res => { mgrOut('✅ ' + res.data.message); mgrListTags(); })
+                .catch(mgrErr);
+        }
+        // 复制迁移
+        function mgrCopy() {
+            const src = document.getElementById('mgr-src').value.trim();
+            const dst = document.getElementById('mgr-dst').value.trim();
+            const srcCreds = document.getElementById('mgr-src-creds').value.trim();
+            const dstCreds = document.getElementById('mgr-dst-creds').value.trim();
+            if (!src || !dst) { mgrOut('请填写源镜像和目标镜像'); return; }
+            // 解析 registry/image[:tag]
+            function parseRef(ref) {
+                ref = ref.replace(/^https?:\/\//, '');
+                const hasTag = ref.includes(':');
+                const lastColon = ref.lastIndexOf(':');
+                const hasSlash = ref.includes('/');
+                // 冒号在最后一个斜杠之后才算 tag
+                let registry = '', image = '', tag = '';
+                if (hasTag && (hasSlash ? lastColon > ref.lastIndexOf('/') : true)) {
+                    tag = ref.substring(lastColon + 1);
+                    const base = ref.substring(0, lastColon);
+                    const slash = base.indexOf('/');
+                    if (slash >= 0) { registry = base.substring(0, slash); image = base.substring(slash + 1); }
+                    else { registry = base; }
+                } else {
+                    const slash = ref.indexOf('/');
+                    if (slash >= 0) { registry = ref.substring(0, slash); image = ref.substring(slash + 1); }
+                    else { registry = ref; }
+                }
+                return { registry, image, tag };
+            }
+            const s = parseRef(src), d = parseRef(dst);
+            const sc = srcCreds ? srcCreds.split(':') : ['', ''];
+            const dc = dstCreds ? dstCreds.split(':') : ['', ''];
+            const body = {
+                srcRegistry: s.registry, srcImage: s.image, srcTag: s.tag,
+                srcUser: sc[0] || '', srcPass: sc[1] || '',
+                dstRegistry: d.registry, dstImage: d.image, dstTag: d.tag,
+                dstUser: dc[0] || '', dstPass: dc[1] || '',
+                tls: document.getElementById('mgr-tls').checked ? 'false' : 'true'
+            };
+            mgrOut('正在复制 ' + src + ' → ' + dst + ' ...');
+            axios.post('/api/copy', body)
+                .then(res => { mgrOut('✅ ' + res.data.message + '\n\n' + (res.data.output || '')); })
+                .catch(mgrErr);
         }
 
         function deleteFile() {
