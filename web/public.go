@@ -335,10 +335,10 @@ func handleCommand(s *melody.Session, command string) error {
 	}
 
 	switch cmd {
-	case "docker-tar-push":
-		// 新命令格式：docker-tar-push 镜像包 仓库地址 前缀 镜像名 tag 账号 密码 skipSSL
+	case "image-push":
+		// 新命令格式：image-push 镜像包 仓库地址 前缀 镜像名 tag 账号 密码 skipSSL
 		if len(parts) < 9 {
-			return s.Write([]byte("请参考：docker-tar-push 镜像包 仓库地址 前缀 镜像名 tag 账号 密码 skipSSL\n"))
+			return s.Write([]byte("请参考：image-push 镜像包 仓库地址 前缀 镜像名 tag 账号 密码 skipSSL\n"))
 		}
 		tarFile := parts[1]
 		registry := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(parts[2], "https://"), "http://"), "/")
@@ -395,7 +395,7 @@ func help() string {
 Available commands:
 - help: Show this help message
 - ls: List files in the upload directory
-- docker-tar-push <args>: Execute docker-tar-push with the provided arguments (镜像包 仓库地址 前缀 镜像名 tag 账号 密码 skipSSL)
+- image-push <args>: Execute image-push with the provided arguments (镜像包 仓库地址 前缀 镜像名 tag 账号 密码 skipSSL)
 - exit: 退出上一个命令
 `
 }
@@ -426,7 +426,7 @@ func executeDockerTarPush(s *melody.Session, runArgs []string) error {
 	// // 	log.Infof("Linux or other OS")
 	// // 	cmd = exec.Command("bash") // Linux 使用 bash
 	// // }
-	// runArgs = append(runArgs, "docker-tar-push")
+	// 由 handleCommand 构造 skopeo 参数后调用
 	// runArgs = append(runArgs, args...) // 将用户输入的命令参数添加到 args 中
 
 	// 创建命令

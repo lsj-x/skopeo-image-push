@@ -3,708 +3,723 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>镜像UI上传工具</title>
+  <title>skopeo-image-push · 镜像上传与管理</title>
   <link rel="icon" href="./static/favicon.svg" type="image/x-icon">
   <link rel="stylesheet" href="./static/tailwind.min.css">
   <link rel="stylesheet" href="./static/xterm.css" />
   <script src="./static/xterm.js"></script>
   <script src="./static/axios.min.js"></script>
   <style>
-    #commandInput {
-        width: calc(100% - 50px); /* 输入框宽度 */
-        padding: 10px; /* 内边距 */
-        border: 1px solid #444; /* 边框 */
-        background-color: #333; /* 输入框背景色 */
-        color: #fff; /* 输入框文字颜色 */
+    :root {
+      --sidebar-w: 220px;
+      --brand: #4f46e5;
     }
-    #sendButton {
-        padding: 10px; /* 内边距 */
-        background-color: #007bff; /* 按钮背景色 */
-        color: white; /* 按钮文字颜色 */
-        border: none; /* 无边框 */
-        cursor: pointer; /* 鼠标指针 */
+    html, body { height: 100%; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", sans-serif; }
+
+    /* 布局 */
+    .layout { display: flex; min-height: 100vh; }
+
+    /* 左侧导航 */
+    .sidebar {
+      width: var(--sidebar-w);
+      flex-shrink: 0;
+      background: linear-gradient(180deg, #1e1b4b 0%, #111827 100%);
+      color: #e5e7eb;
+      display: flex;
+      flex-direction: column;
+      position: sticky;
+      top: 0;
+      height: 100vh;
     }
-    #sendButton:hover {
-        background-color: #0056b3; /* 悬停时的背景色 */
+    .sidebar .brand {
+      padding: 22px 20px;
+      border-bottom: 1px solid rgba(255,255,255,.08);
     }
-    #dropZone.dragover {
-    border-color: #4f46e5; /* Indigo color */
-    background-color: #e0e7ff; /* Light indigo background */
+    .sidebar .brand .logo {
+      width: 40px; height: 40px; border-radius: 10px;
+      background: var(--brand);
+      display: flex; align-items: center; justify-content: center;
+      color: #fff; font-weight: 700; font-size: 18px;
+      box-shadow: 0 4px 12px rgba(79,70,229,.4);
+    }
+    .sidebar .brand .title { font-weight: 600; font-size: 14px; }
+    .sidebar .brand .sub { font-size: 11px; color: #9ca3af; }
+    .nav { flex: 1; padding: 14px 10px; }
+    .nav-item {
+      display: flex; align-items: center; gap: 11px;
+      width: 100%; padding: 11px 14px; margin-bottom: 4px;
+      border-radius: 10px; cursor: pointer;
+      color: #9ca3af; font-size: 14px; font-weight: 500;
+      transition: all .15s ease; border: none; background: transparent; text-align: left;
+    }
+    .nav-item:hover { background: rgba(255,255,255,.06); color: #e5e7eb; }
+    .nav-item.active { background: var(--brand); color: #fff; box-shadow: 0 4px 12px rgba(79,70,229,.35); }
+    .nav-item .ico { width: 18px; height: 18px; flex-shrink: 0; }
+    .sidebar .foot { padding: 16px 20px; font-size: 11px; color: #6b7280; border-top: 1px solid rgba(255,255,255,.08); }
+
+    /* 右侧内容 */
+    .main { flex: 1; background: #f3f4f6; min-width: 0; }
+    .page { display: none; padding: 28px; max-width: 1200px; margin: 0 auto; }
+    .page.active { display: block; }
+    .page-title { font-size: 22px; font-weight: 700; color: #111827; margin-bottom: 4px; }
+    .page-desc { color: #6b7280; font-size: 13px; margin-bottom: 22px; }
+
+    /* 卡片 */
+    .card { background: #fff; border-radius: 14px; box-shadow: 0 1px 3px rgba(0,0,0,.06); border: 1px solid #e5e7eb; }
+    .card-pad { padding: 22px; }
+    .card-title { font-size: 15px; font-weight: 600; color: #111827; margin-bottom: 16px; display: flex; align-items: center; gap: 8px; }
+
+    /* 表单 */
+    .field { margin-bottom: 14px; }
+    .field label { display: block; font-size: 12px; font-weight: 500; color: #6b7280; margin-bottom: 6px; }
+    .input, .select {
+      width: 100%; padding: 9px 12px; border: 1px solid #d1d5db; border-radius: 8px;
+      font-size: 13px; color: #111827; background: #fff; outline: none;
+      transition: border-color .15s, box-shadow .15s;
+    }
+    .input:focus, .select:focus { border-color: var(--brand); box-shadow: 0 0 0 3px rgba(79,70,229,.12); }
+
+    /* 按钮 */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+      padding: 9px 16px; border-radius: 8px; font-size: 13px; font-weight: 600;
+      cursor: pointer; border: none; transition: all .15s ease;
+    }
+    .btn-primary { background: var(--brand); color: #fff; }
+    .btn-primary:hover { background: #4338ca; }
+    .btn-green { background: #059669; color: #fff; }
+    .btn-green:hover { background: #047857; }
+    .btn-red { background: #dc2626; color: #fff; }
+    .btn-red:hover { background: #b91c1c; }
+    .btn-purple { background: #7c3aed; color: #fff; }
+    .btn-purple:hover { background: #6d28d9; }
+    .btn-blue { background: #2563eb; color: #fff; }
+    .btn-blue:hover { background: #1d4ed8; }
+    .btn-ghost { background: #f3f4f6; color: #374151; }
+    .btn-ghost:hover { background: #e5e7eb; }
+
+    /* 上传拖拽区 */
+    .dropzone {
+      border: 2px dashed #d1d5db; border-radius: 12px;
+      padding: 42px 20px; text-align: center; cursor: pointer;
+      transition: all .2s ease; background: #fafafa;
+    }
+    .dropzone:hover, .dropzone.dragover { border-color: var(--brand); background: #eef2ff; }
+    .dropzone .dz-ico { font-size: 40px; margin-bottom: 10px; }
+    .dropzone .dz-text { color: #6b7280; font-size: 14px; }
+
+    /* 终端 */
+    #terminal { border-radius: 10px; overflow: hidden; height: 340px; }
+    .term-cmd { display: flex; gap: 10px; margin-top: 12px; }
+
+    /* 表格 */
+    .table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    .table th { text-align: left; padding: 12px 14px; background: #f9fafb; color: #6b7280; font-weight: 600; font-size: 12px; border-bottom: 1px solid #e5e7eb; }
+    .table td { padding: 12px 14px; border-bottom: 1px solid #f3f4f6; color: #374151; }
+    .table tr:hover td { background: #f9fafb; }
+
+    /* 输出框 */
+    .output {
+      background: #0f172a; color: #4ade80; border-radius: 10px;
+      padding: 14px 16px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px; min-height: 100px; white-space: pre-wrap; word-break: break-all;
     }
 
-    #dropZone.dragover p {
-        color: #4f46e5; /* Indigo color */
+    /* tag 列表 */
+    .tag-pill {
+      display: inline-block; padding: 5px 12px; margin: 0 6px 8px 0;
+      border-radius: 9999px; background: #eef2ff; color: #4338ca;
+      font-size: 12px; font-weight: 500; cursor: pointer; transition: all .15s;
     }
+    .tag-pill:hover { background: #4f46e5; color: #fff; }
+
+    /* 常见问题 */
+    .faq details { border: 1px solid #e5e7eb; border-radius: 10px; margin-bottom: 10px; background: #fff; }
+    .faq summary { padding: 14px 18px; font-weight: 600; font-size: 14px; cursor: pointer; color: #111827; }
+    .faq .ans { padding: 0 18px 16px; color: #6b7280; font-size: 13px; line-height: 1.7; }
   </style>
 </head>
 <body>
-    <section class="p-2  bg-gray-100 text-gray-800">
-        <div class="container grid gap-6 mx-auto">
-            <div class="w-full px-2 py-2 rounded-md sm:px-2 md:px-2 xl:col-span-2 bg-gray-50">
-                <div class="max-w-full overflow-hidden rounded-lg shadow-lg bg-gray-50 text-gray-800">
-                    <div class="flex items-end h-16 p-4 gap-3 bg-gradient-to-r from-blue-500 to-purple-500">
-                        <!-- 左侧两个元素，靠左，挨着 -->
-                        <div class="flex items-center gap-3">
-                            <p class="px-2 py-1 text-sm tracking-widest text-gray-100 uppercase bg-gray-800 bg-opacity-75 rounded shadow-lg"><a href="https://github.com/lsj-x/skopeo-image-push/" target="_blank">镜像上传工具</a></p>
-                            <p class="px-2 py-1 text-sm tracking-widest text-gray-100 uppercase bg-gray-800 bg-opacity-75 rounded shadow-lg"><a href="https://github.com/lsj-x/skopeo-image-push/" target="_blank">POWERED BY skopeo-image-push</a></p>
-                        </div>
-                    
-                        <!-- 右侧三个元素，靠右，隔开 -->
-                        <div class="flex-1 flex justify-end gap-3">
-                            <p class="px-2 py-1 text-sm tracking-widest text-gray-100 uppercase bg-gray-800 bg-opacity-75 rounded shadow-lg">[使用指南❔]</p>
-                            <p class="px-2 py-1 text-sm tracking-widest text-gray-100 uppercase bg-gray-800 bg-opacity-75 rounded shadow-lg">⓵ 上传离线镜像文件</p>
-                            <p class="px-2 py-1 text-sm tracking-widest text-gray-100 uppercase bg-gray-800 bg-opacity-75 rounded shadow-lg">⓶ 填写仓库配置上传镜像</p>
-                            <p class="px-2 py-1 text-sm tracking-widest text-gray-100 uppercase bg-gray-800 bg-opacity-75 rounded shadow-lg">⓷ 查看上传结果</p>
-                        </div>
-                    </div>
-                    
-                    <div class="flex space-x-4 h-36">
-                        <!-- 使用指南 -->
-                        
-                    
-                        <!-- 上传文件 -->
-                        <div class="flex-1 p-4  h-36 relative">
-                            <fieldset class="w-full h-full space-y-1 text-gray-800 p-1" id="uploadField">
-                                <div id="dropZone" class="flex flex-col items-center justify-center border-2 border-dashed border-gray-300 rounded-md p-6 bg-gray-200 hover:bg-gray-400 transition-colors duration-200 ease-in-out" style="width: 100%; height: 100%; ">
-                                    <input type="file" name="uploadFile" id="uploadFile" class="hidden" onchange="handleFileSelect(event)">
-                                    <p id="dropZoneText" class="text-xl text-gray-600">拖拽文件到这里或点击选择文件</p>
-                                    <button type="button" id="uploadButton" onclick="uploadFile()" class="m-2 py-2 px-4 font-semibold rounded text-gray-50 bg-indigo-600 hover:bg-indigo-700 transition-colors duration-200 ease-in-out">选择文件</button>
-                                </div>
-                            </fieldset>
-                        </div>
-                    
-                        <!-- 上传镜像包 -->
-                        <div class="flex-1 p-4">
-                            <fieldset class="w-full space-y-1 text-gray-800  mb-1">
-                                <div class="flex">
-                                    <span class="flex items-center px-3 pointer-events-none sm:text-sm rounded-l-md bg-gray-300">镜像仓库地址</span>
-                                    <input type="text" name="repo" id="repo" placeholder="仓库地址" value="https://registry.cn-hangzhou.aliyuncs.com" class="flex flex-1 border sm:text-sm rounded-r-md focus:ring-inset border-gray-300 text-gray-800 bg-gray-100 focus:ring-indigo-600">
-                                </div>
-                            </fieldset>
-                            <fieldset class="w-full space-y-1 text-gray-800  mb-1">
-                                <div class="flex">
-                                    <span class="flex items-center px-3 pointer-events-none sm:text-sm rounded-l-md bg-gray-300">镜像前缀/项目组</span>
-                                    <input type="text" name="prefix" id="prefix" placeholder="这个前缀的项目组一定要存在" value="library" class="flex flex-1 border sm:text-sm rounded-r-md focus:ring-inset border-gray-300 text-gray-800 bg-gray-100 focus:ring-indigo-600">
-                                </div>
-                            </fieldset>
-                            <fieldset class="w-full space-y-1 text-gray-800 mb-1">
-                                <div class="flex">
-                                    <span class="flex items-center px-3 pointer-events-none sm:text-sm rounded-l-md bg-gray-300">镜像名</span>
-                                    <input type="text" name="image" id="image" placeholder="如 nginx" value="nginx" class="flex flex-1 border sm:text-sm rounded-r-md focus:ring-inset border-gray-300 text-gray-800 bg-gray-100 focus:ring-indigo-600">
-                                </div>
-                            </fieldset>
-                            <fieldset class="w-full space-y-1 text-gray-800 mb-1">
-                                <div class="flex">
-                                    <span class="flex items-center px-3 pointer-events-none sm:text-sm rounded-l-md bg-gray-300">Tag</span>
-                                    <input type="text" name="tag" id="tag" placeholder="如 latest" value="latest" class="flex flex-1 border sm:text-sm rounded-r-md focus:ring-inset border-gray-300 text-gray-800 bg-gray-100 focus:ring-indigo-600">
-                                </div>
-                            </fieldset>
-                            <fieldset class="w-full space-y-1 text-gray-800 mb-1">
-                                <div class="flex">
-                                    <span class="flex items-center px-3 pointer-events-none sm:text-sm rounded-l-md bg-gray-300">账号</span>
-                                    <input type="text" value="admin" name="username" id="username" placeholder="账号" class="flex flex-1 border sm:text-sm rounded-r-md focus:ring-inset border-gray-300 text-gray-800 bg-gray-100 focus:ring-indigo-600">
-                                </div>
-                            </fieldset>
-                            <fieldset class="w-full space-y-1 text-gray-800 mb-1">
-                                <div class="flex">
-                                    <span class="flex items-center px-3 pointer-events-none sm:text-sm rounded-l-md bg-gray-300">密码</span>
-                                    <input type="password" value="Harbor12345" name="password" id="password" placeholder="密码" class="flex flex-1 border sm:text-sm rounded-r-md focus:ring-inset border-gray-300 text-gray-800 bg-gray-100 focus:ring-indigo-600">
-                                </div>
-                            </fieldset>
-                            <fieldset class="w-full space-y-1 text-gray-800 mb-1">
-                                <div class="flex">
-                                    <span class="flex items-center px-3 pointer-events-none sm:text-sm rounded-l-md bg-gray-300">离线镜像包</span>
-                                    <select id="imageFile" class="flex flex-1 border sm:text-sm rounded-r-md focus:ring-inset border-gray-300 text-gray-800 bg-gray-100 focus:ring-indigo-600">
-                                        <option value="">选择镜像包</option>
-                                        <!-- 这里将通过 JavaScript 动态填充选项 -->
-                                    </select>
-                                </div>
-                            </fieldset>
-                            <fieldset class="w-full space-y-1 text-gray-800 mb-1">
-                                <div class="flex">
-                                    <span class="flex items-center px-3 pointer-events-none sm:text-sm rounded-l-md bg-gray-300">跳过 SSL 验证</span>
-                                    <select id="skipSSLVerify" class="flex-1 border sm:text-sm rounded-r-md focus:ring-inset border-gray-300 text-gray-800 bg-gray-100 focus:ring-indigo-600">
-                                        <option value="true">是</option>
-                                        <option value="false">否</option>
-                                    </select>
-                                </div>
-                            </fieldset>
-                            <div class="flex space-x-2 gap-1">
-                                <button type="button" onclick="uploadImage()" class="w-full py-2 font-semibold rounded text-gray-50 bg-indigo-600">上传镜像包</button>
-                                <button type="button" onclick="saveSettings()" class="w-32 py-2 font-semibold rounded text-gray-50 bg-green-600">保存配置</button>
-                            </div>
-                        </div>
-                    </div>                    
+  <div class="layout">
+    <!-- ======================= 左侧导航 ======================= -->
+    <aside class="sidebar">
+      <div class="brand flex items-center gap-3">
+        <div class="logo">⬡</div>
+        <div>
+          <div class="title">skopeo-image-push</div>
+          <div class="sub">镜像上传 · 可视化管理</div>
+        </div>
+      </div>
+      <nav class="nav">
+        <button class="nav-item active" data-page="upload" onclick="switchPage('upload', this)">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          镜像上传
+        </button>
+        <button class="nav-item" data-page="manage" onclick="switchPage('manage', this)">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v4a1 1 0 0 0 .3.7l9 9a1 1 0 0 0 1.4 0l4.9-4.9a1 1 0 0 0 0-1.4l-9-9A1 1 0 0 0 9.7 5H4a1 1 0 0 0-1 1z"/><circle cx="7.5" cy="11.5" r=".5"/></svg>
+          镜像管理
+        </button>
+        <button class="nav-item" data-page="records" onclick="switchPage('records', this)">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+          上传记录
+        </button>
+        <button class="nav-item" data-page="help" onclick="switchPage('help', this)">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+          常见问题
+        </button>
+      </nav>
+      <div class="foot">
+        <div>skopeo v1.25 · 服务端推送</div>
+        <div class="mt-1">https://github.com/lsj-x/skopeo-image-push</div>
+      </div>
+    </aside>
+
+    <!-- ======================= 右侧主内容 ======================= -->
+    <main class="main">
+
+      <!-- ========== 镜像上传 ========== -->
+      <section id="page-upload" class="page active">
+        <div class="page-title">镜像上传</div>
+        <div class="page-desc">上传离线镜像包（docker-archive / OCI），服务端调用 skopeo 推送到目标 Registry。</div>
+
+        <div class="grid gap-6 lg:grid-cols-5">
+          <!-- 左侧：上传 + 表单 -->
+          <div class="lg:col-span-2 space-y-6">
+            <div class="card card-pad">
+              <div class="card-title">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#4f46e5" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                离线镜像包
+              </div>
+              <div id="dropZone" class="dropzone" onclick="document.getElementById('uploadFile').click()">
+                <input type="file" name="uploadFile" id="uploadFile" class="hidden" onchange="handleFileSelect(event)">
+                <div class="dz-ico">📦</div>
+                <p id="dropZoneText" class="dz-text">拖拽文件到这里，或点击选择</p>
+                <button type="button" id="uploadButton" class="btn btn-primary mt-4">选择文件</button>
+              </div>
+            </div>
+
+            <div class="card card-pad">
+              <div class="card-title">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#4f46e5" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                目标仓库配置
+              </div>
+              <div class="grid grid-cols-2 gap-3">
+                <div class="field col-span-2">
+                  <label>镜像仓库地址</label>
+                  <input type="text" id="repo" class="input" placeholder="如 127.0.0.1:5000" value="https://registry.cn-hangzhou.aliyuncs.com">
                 </div>
-                
-                <div class="flex space-x-2 my-4 gap-6">
-                    <div class="w-full">
-                        <div id="terminal" class="w-full p-2 bg-black"></div>
-                        <div class="flex h-12">
-                            <input type="text" id="commandInput" placeholder="Type your command..." />
-                            <button id="sendButton" class="w-48 h-12">发送</button>
-                        </div>
-                    </div>
+                <div class="field">
+                  <label>镜像前缀 / 项目组</label>
+                  <input type="text" id="prefix" class="input" placeholder="如 library" value="library">
                 </div>
-            </div>
-        </div>
-    </section>
-
-    <!-- ======================= 镜像管理（对标 skopeo） ======================= -->
-    <section class="bg-gray-100 text-gray-800">
-        <div class="container p-2 mx-auto sm:p-4">
-            <h2 class="text-2xl font-semibold sm:text-4xl">镜像管理</h2>
-            <p class="mt-2 mb-4 text-gray-600">通过 skopeo 查看/复制/删除镜像（list-tags / inspect / copy / delete）</p>
-
-            <!-- 查询条件 -->
-            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 mb-3">
-                <fieldset>
-                    <label class="block text-sm mb-1">仓库地址</label>
-                    <input type="text" id="mgr-registry" placeholder="如 127.0.0.1:5000 或 registry.example.com" class="w-full border rounded-md p-2 border-gray-300 bg-white">
-                </fieldset>
-                <fieldset>
-                    <label class="block text-sm mb-1">镜像名</label>
-                    <input type="text" id="mgr-image" placeholder="如 library/nginx" class="w-full border rounded-md p-2 border-gray-300 bg-white">
-                </fieldset>
-                <fieldset>
-                    <label class="block text-sm mb-1">账号</label>
-                    <input type="text" id="mgr-user" placeholder="可选" class="w-full border rounded-md p-2 border-gray-300 bg-white">
-                </fieldset>
-                <fieldset>
-                    <label class="block text-sm mb-1">密码</label>
-                    <input type="password" id="mgr-pass" placeholder="可选" class="w-full border rounded-md p-2 border-gray-300 bg-white">
-                </fieldset>
-            </div>
-            <div class="flex items-center gap-4 mb-3">
-                <label class="flex items-center gap-2 text-sm">
-                    <input type="checkbox" id="mgr-tls" class="w-4 h-4"> 跳过 TLS 验证
-                </label>
-                <button type="button" onclick="mgrListTags()" class="py-2 px-4 font-semibold rounded text-white bg-blue-600 hover:bg-blue-700">列出 Tag</button>
-                <button type="button" onclick="mgrInspect()" class="py-2 px-4 font-semibold rounded text-white bg-purple-600 hover:bg-purple-700">查看详情</button>
-                <button type="button" onclick="mgrDelete()" class="py-2 px-4 font-semibold rounded text-white bg-red-600 hover:bg-red-700">删除镜像</button>
-            </div>
-
-            <!-- Tag 列表 -->
-            <div class="mb-4">
-                <div class="flex flex-wrap gap-2" id="mgr-taglist"></div>
-            </div>
-
-            <!-- 复制迁移 -->
-            <fieldset class="border border-gray-300 rounded-md p-3 bg-white mb-4">
-                <legend class="text-sm font-semibold px-2">复制 / 迁移镜像 (registry → registry)</legend>
-                <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3">
-                    <input type="text" id="mgr-src" placeholder="源: 127.0.0.1:5000/library/nginx:latest" class="w-full border rounded-md p-2 border-gray-300">
-                    <input type="text" id="mgr-src-creds" placeholder="源账号:密码(可选)" class="w-full border rounded-md p-2 border-gray-300">
-                    <input type="text" id="mgr-dst" placeholder="目标: 10.0.0.2:5000/library/nginx:latest" class="w-full border rounded-md p-2 border-gray-300">
-                    <input type="text" id="mgr-dst-creds" placeholder="目标账号:密码(可选)" class="w-full border rounded-md p-2 border-gray-300">
-                    <button type="button" onclick="mgrCopy()" class="py-2 px-4 font-semibold rounded text-white bg-green-600 hover:bg-green-700">执行复制</button>
+                <div class="field">
+                  <label>镜像名</label>
+                  <input type="text" id="image" class="input" placeholder="如 nginx" value="nginx">
                 </div>
-            </fieldset>
-
-            <!-- 结果输出 -->
-            <div class="bg-gray-900 text-green-400 rounded-md p-3 font-mono text-xs overflow-x-auto" id="mgr-output" style="min-height:80px; white-space:pre-wrap;">等待操作...</div>
-        </div>
-    </section>
-
-    <div class="container p-2 mx-auto sm:p-4 text-gray-800">
-        <div class="flex items-center justify-between">
-            <h2 class="text-2xl font-semibold sm:text-4xl">上传记录</h2>
-            <button type="button" onclick="deleteFile()" class="py-2 px-4 font-semibold rounded text-gray-50 bg-indigo-600">清空文件</button>
-        </div>
-        <div class="overflow-x-auto">
-            <table id="recordTable" class="min-w-full text-xs">
-                <colgroup>
-                    <col>
-                    <col>
-                </colgroup>
-                <thead class="bg-gray-300">
-                    <tr class="text-left">
-                        <th class="p-3">镜像名字</th>
-                        <th class="p-3">镜像地址</th>
-                    </tr>
-                </thead>
-                <tbody>
-                </tbody>
-            </table>
-        </div>
-    </div>
-    <section class="bg-gray-100 text-gray-800">
-        <div class="container flex flex-col justify-center px-4 py-8 mx-auto md:p-8">
-            <h2 class="text-2xl font-semibold sm:text-4xl">常见问题</h2>
-            <p class="mt-4 mb-8 text-gray-600">常见的问题和解答。</p>
-            <div id="faq-list" class="space-y-4">
-                <!-- 问答列表将通过 JavaScript 动态生成 -->
+                <div class="field">
+                  <label>Tag</label>
+                  <input type="text" id="tag" class="input" placeholder="如 latest" value="latest">
+                </div>
+                <div class="field">
+                  <label>离线镜像包</label>
+                  <select id="imageFile" class="select">
+                    <option value="">选择镜像包</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>账号</label>
+                  <input type="text" id="username" class="input" placeholder="账号" value="admin">
+                </div>
+                <div class="field">
+                  <label>密码</label>
+                  <input type="password" id="password" class="input" placeholder="密码" value="Harbor12345">
+                </div>
+                <div class="field">
+                  <label>跳过 SSL 验证</label>
+                  <select id="skipSSLVerify" class="select">
+                    <option value="true">是</option>
+                    <option value="false">否</option>
+                  </select>
+                </div>
+              </div>
+              <div class="flex gap-3 mt-2">
+                <button type="button" onclick="uploadImage()" class="btn btn-primary flex-1">上传镜像包</button>
+                <button type="button" onclick="saveSettings()" class="btn btn-ghost">保存配置</button>
+              </div>
             </div>
+          </div>
+
+          <!-- 右侧：终端日志 -->
+          <div class="lg:col-span-3">
+            <div class="card card-pad" style="height:100%">
+              <div class="card-title">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#4f46e5" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+                推送日志
+              </div>
+              <div id="terminal"></div>
+              <div class="term-cmd">
+                <input type="text" id="commandInput" class="input" placeholder="输入 skopeo 命令，如 image-push uploads/xxx.tar ..." />
+                <button id="sendButton" class="btn btn-primary">发送</button>
+              </div>
+            </div>
+          </div>
         </div>
-    </section>
-    
-    <script>
-        // TODO 重构这边的代码，搞得结构更清晰
-        // 页面加载时自动填充表单
-        window.onload = function() {
-            const repo = localStorage.getItem('repo');
-            const prefix = localStorage.getItem('prefix');
-            const username = localStorage.getItem('username');
-            const password = localStorage.getItem('password');
-            const imageFile = localStorage.getItem('imageFile');
-            const skipSSLVerify = localStorage.getItem('skipSSLVerify');
+      </section>
 
-            if (repo) document.getElementById('repo').value = repo;
-            if (prefix) document.getElementById('prefix').value = prefix;
-            if (username) document.getElementById('username').value = username;
-            if (password) document.getElementById('password').value = password;
-            if (imageFile) document.getElementById('imageFile').value = imageFile;
-            if (skipSSLVerify) document.getElementById('skipSSLVerify').value = skipSSLVerify;
-        };
+      <!-- ========== 镜像管理 ========== -->
+      <section id="page-manage" class="page">
+        <div class="page-title">镜像管理</div>
+        <div class="page-desc">通过 skopeo 查看 / 复制 / 删除镜像（list-tags · inspect · copy · delete）。</div>
 
-        // 保存设置到 localStorage
-        function saveSettings() {
-            localStorage.setItem('repo', document.getElementById('repo').value);
-            localStorage.setItem('prefix', document.getElementById('prefix').value);
-            localStorage.setItem('username', document.getElementById('username').value);
-            localStorage.setItem('password', document.getElementById('password').value);
-            localStorage.setItem('imageFile', document.getElementById('imageFile').value);
-            localStorage.setItem('skipSSLVerify', document.getElementById('skipSSLVerify').value);
-            alert('设置已保存！');
+        <div class="card card-pad mb-6">
+          <div class="card-title">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#4f46e5" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            镜像查询
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
+            <div class="field mb-0">
+              <label>仓库地址</label>
+              <input type="text" id="mgr-registry" class="input" placeholder="如 127.0.0.1:5000">
+            </div>
+            <div class="field mb-0">
+              <label>镜像名</label>
+              <input type="text" id="mgr-image" class="input" placeholder="如 library/nginx">
+            </div>
+            <div class="field mb-0">
+              <label>账号</label>
+              <input type="text" id="mgr-user" class="input" placeholder="可选">
+            </div>
+            <div class="field mb-0">
+              <label>密码</label>
+              <input type="password" id="mgr-pass" class="input" placeholder="可选">
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-3">
+            <label class="flex items-center gap-2 text-sm text-gray-600">
+              <input type="checkbox" id="mgr-tls" class="w-4 h-4 accent-indigo-600"> 跳过 TLS 验证
+            </label>
+            <button type="button" onclick="mgrListTags()" class="btn btn-blue">列出 Tag</button>
+            <button type="button" onclick="mgrInspect()" class="btn btn-purple">查看详情</button>
+            <button type="button" onclick="mgrDelete()" class="btn btn-red">删除镜像</button>
+          </div>
+        </div>
+
+        <div class="card card-pad mb-6">
+          <div class="card-title">Tag 列表</div>
+          <div id="mgr-taglist" class="min-h-[30px]"><span class="text-gray-400 text-sm">查询后显示 Tag</span></div>
+        </div>
+
+        <div class="card card-pad mb-6">
+          <div class="card-title">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#059669" stroke-width="2"><path d="M4 4v16h16"/><polyline points="20 10 20 4 14 4"/><line x1="4" y1="10" x2="20" y2="4"/></svg>
+            复制 / 迁移镜像（registry → registry）
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3">
+            <div class="field mb-0">
+              <label>源镜像</label>
+              <input type="text" id="mgr-src" class="input" placeholder="registry/img:tag">
+            </div>
+            <div class="field mb-0">
+              <label>源账号:密码</label>
+              <input type="text" id="mgr-src-creds" class="input" placeholder="可选">
+            </div>
+            <div class="field mb-0">
+              <label>目标镜像</label>
+              <input type="text" id="mgr-dst" class="input" placeholder="registry/img:tag">
+            </div>
+            <div class="field mb-0">
+              <label>目标账号:密码</label>
+              <input type="text" id="mgr-dst-creds" class="input" placeholder="可选">
+            </div>
+            <div class="field mb-0 flex items-end">
+              <button type="button" onclick="mgrCopy()" class="btn btn-green w-full">执行复制</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card card-pad">
+          <div class="card-title">执行结果</div>
+          <div class="output" id="mgr-output">等待操作...</div>
+        </div>
+      </section>
+
+      <!-- ========== 上传记录 ========== -->
+      <section id="page-records" class="page">
+        <div class="flex items-center justify-between mb-2">
+          <div>
+            <div class="page-title">上传记录</div>
+            <div class="page-desc">服务端已上传的离线镜像包。</div>
+          </div>
+          <button type="button" onclick="deleteFile()" class="btn btn-red">清空文件</button>
+        </div>
+        <div class="card overflow-hidden">
+          <table class="table" id="recordTable">
+            <thead>
+              <tr>
+                <th>镜像名字</th>
+                <th>镜像地址</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ========== 常见问题 ========== -->
+      <section id="page-help" class="page">
+        <div class="page-title">常见问题</div>
+        <div class="page-desc">使用过程中遇到的问题与解答。</div>
+        <div id="faq-list" class="faq space-y-2"></div>
+      </section>
+
+    </main>
+  </div>
+
+  <script>
+    // ======================= 导航切换 =======================
+    function switchPage(page, el) {
+      document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+      document.getElementById('page-' + page).classList.add('active');
+      document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
+      if (el) el.classList.add('active');
+      if (page === 'upload' && typeof resizeTerminal === 'function') setTimeout(resizeTerminal, 50);
+    }
+
+    // 页面加载时自动填充表单
+    window.onload = function() {
+      const map = { repo: 'repo', prefix: 'prefix', username: 'username', password: 'password', imageFile: 'imageFile', skipSSLVerify: 'skipSSLVerify' };
+      Object.keys(map).forEach(k => {
+        const v = localStorage.getItem(k);
+        if (v && document.getElementById(map[k])) document.getElementById(map[k]).value = v;
+      });
+      getData();
+      resizeTerminal();
+    };
+
+    // 保存设置到 localStorage
+    function saveSettings() {
+      ['repo','prefix','username','password','imageFile','skipSSLVerify'].forEach(id => {
+        localStorage.setItem(id, document.getElementById(id).value);
+      });
+      alert('设置已保存！');
+    }
+
+    const term = new Terminal();
+    const faqs = [
+      { question: "支持推送的平台说明(harbor、阿里云等)", answer: "- 标准兼容harbor、registry等开源镜像仓库\n- 阿里云也格外适配支持了" },
+      { question: "401 UNAUTHORIZED 如何解决", answer: "传入正确的账号密码即可，或者确保镜像前缀对应的镜像仓库项目存在" },
+      { question: "镜像前缀、镜像仓库、命名空间、项目组是什么概念?", answer: "- 这些都是同一个东西，不同平台名称不同，可理解为镜像存放的父级单位\n- 类似 OSS 存储需要提前创建 bucket；镜像仓库也需要指定一个提前创建好的项目名\n- 例：10.113.66.245/library/traefik/whoami:v1.10 中，library 就是项目/镜像前缀，需提前创建" },
+      { question: "x509 certificate signed by unknown authority 如何解决", answer: "选择跳过 SSL 验证即可" },
+      { question: "如何使用该工具？", answer: "1. 先上传镜像包\n2. 填写镜像仓库地址、账号、密码等配置（可保存，方便下次使用）\n3. 点击"上传镜像包"按钮，等待上传成功，结果通过终端查看" },
+      { question: "上传后的镜像如何查看？", answer: "上传成功后，可在上传记录表格中查看镜像名字和镜像地址" },
+      { question: "终端目前能提供什么功能", answer: "查看日志为主，也可以手动敲命令（如 image-push）上传镜像，更多功能后续开放" },
+      { question: "文件里面带有空格或者特殊字符解析失败怎么办", answer: "重命名，去除空格和特殊字符" }
+    ];
+
+    // 渲染问答列表
+    function renderFAQs() {
+      const faqList = document.getElementById('faq-list');
+      faqs.forEach(faq => {
+        const details = document.createElement('details');
+        details.className = "border rounded-lg bg-white";
+        const summary = document.createElement('summary');
+        summary.textContent = faq.question;
+        const answer = document.createElement('div');
+        answer.className = "ans";
+        answer.innerHTML = faq.answer.replace(/\n/g, '<br>');
+        details.appendChild(summary);
+        details.appendChild(answer);
+        faqList.appendChild(details);
+      });
+    }
+
+    renderFAQs();
+    term.open(document.querySelector('#terminal'));
+
+    // 动态计算终端列数
+    function resizeTerminal() {
+      const el = document.getElementById('terminal');
+      const width = el.getBoundingClientRect().width;
+      const charWidth = 9;
+      const cols = Math.max(20, Math.floor(width / charWidth) - 5);
+      term.resize(cols, 24);
+    }
+    window.addEventListener('resize', resizeTerminal);
+
+    const socket = new WebSocket(`ws://${window.location.host}/webterminal`);
+    const commandInput = document.getElementById("commandInput");
+    const imageFileSelect = document.getElementById('imageFile');
+    const sendButton = document.getElementById("sendButton");
+
+    socket.onmessage = (event) => {
+      const data = event.data.replace(/\r?\n/g, '\r\n');
+      const coloredData = data.replace(/\[(INFO|DEBUG|ERROR)\]/g, (match) => {
+        let colorCode;
+        switch (match) {
+          case '[INFO]': colorCode = '32'; break;
+          case '[DEBUG]': colorCode = '34'; break;
+          case '[ERROR]': alert("执行失败" + data); colorCode = '31'; break;
+          default: colorCode = '0';
         }
-        const term = new Terminal();
-        const faqs = [
-            {
-                question: "支持推送的平台说明(harbor、阿里云等)",
-                answer: "- 标准兼容harbor、registry等开源镜像仓库\n -阿里云也格外适配支持了"
-            },
-            {
-                question: "401 UNAUTHORIZED 如何解决",
-                answer: "传入正确的账号密码即可 或者确保 镜像前缀对应的镜像仓库项目存在"
-            },
-            {
-                question: "镜像前缀、镜像仓库、命名空间、项目组是什么概念?",
-                answer: "- 这些都是同一个东西，不同的平台名称不同，可以简单理解就是镜像存放的父级单位 \n- 说简单点类比OSS存储，一般也需要提前创建一个bucket然后指定这个才能上传文件\n - 镜像仓库也类似，需要指定一个提前创建好的项目名，才能往里面推送镜像，否则会找不到项目报错401\n- 一个镜像假设是10.113.66.245/library/traefik/whoami:v1.10\n - 实际是3部分构成，上传镜像需要指定具体的项目/镜像前缀，例如这里就是library，一般需要自行去镜像仓库提前创建，否则会报错找不到项目\n - 【镜像仓库地址】10.113.66.245 \n -【项目/镜像前缀】library \n - 【镜像名称版本】traefik/whoami:v1.10"
-            },
-            {
-                question: "x509 certificate signed by unknown authority 如何解决",
-                answer: "选择跳过SSL验证即可"
-            },
-            {
-                question: "如何使用该工具？",
-                answer: "1. 先上传镜像包\n2. 请按照页面上的指示填写镜像仓库地址、账号、密码等配置（也可以保存，方便下次使用）\n 3. 然后点击“上传镜像包”按钮，等待上传成功，上传结果可以通过终端查看"
-            },
-            {
-                question: "上传后的镜像如何查看？",
-                answer: "上传成功后，您可以在上传记录表格中查看镜像名字和镜像地址。"
-            },
-            {
-                question: "终端目前能提供什么功能",
-                answer: "当前版本暂时只作为查看日志使用，也可以手动敲命令上传镜像，更多功能后续开放"
-            },
-            {
-                question: "文件里面带有空格或者特殊字符解析失败怎么办",
-                answer: "重命名，去除空格和特殊字符"
-            },
-            // 可以继续添加更多问题和答案
-        ];
+        return `\x1b[${colorCode}m${match}\x1b[0m`;
+      });
+      term.write(coloredData);
+    };
 
-        // 渲染问答列表
-        function renderFAQs() {
-            const faqList = document.getElementById('faq-list');
-            faqs.forEach(faq => {
-                const details = document.createElement('details');
-                details.className = "w-full border rounded-lg";
+    sendButton.addEventListener("click", sendCommand);
+    commandInput.addEventListener("keypress", function(event) {
+      if (event.key === "Enter") sendCommand();
+    });
 
-                const summary = document.createElement('summary');
-                summary.className = "px-4 py-6 focus:outline-none focus-visible:ring-indigo-600";
-                summary.textContent = faq.question;
+    function sendCommand() {
+      const command = commandInput.value.trim();
+      if (command) {
+        socket.send(command);
+        term.write(`\x1b[32m> ${command}\x1b[0m\r\n`);
+        commandInput.value = "";
+      }
+    }
 
-                const answer = document.createElement('p');
-                answer.className = "px-4 py-6 pt-0 ml-4 -mt-4 text-gray-600";
-                // 将换行符替换为 <br> 标签
-                answer.innerHTML = faq.answer.replace(/\n/g, '<br>');
+    function uploadFile() {
+      const fileInput = document.getElementById('uploadFile');
+      if (!fileInput.files[0]) document.getElementById('uploadFile').click();
+      uploadSelectedFile();
+    }
 
-                details.appendChild(summary);
-                details.appendChild(answer);
-                faqList.appendChild(details);
+    function uploadSelectedFile() {
+      const fileInput = document.getElementById('uploadFile');
+      const file = fileInput.files[0];
+      const url = '/upload';
+      const uploadButton = document.getElementById('uploadButton');
+      const uploadField = document.getElementById('dropZone');
+      const dropZoneText = document.getElementById('dropZoneText');
+      if (!file) return;
+      const formData = new FormData();
+      formData.append('file', file);
+      uploadButton.style.display = 'none';
+      axios.post(url, formData, {
+        onUploadProgress: function(progressEvent) {
+          const percentage = Math.round((progressEvent.loaded / progressEvent.total) * 100);
+          dropZoneText.textContent = `上传中... ${percentage}%`;
+          uploadField.style.background = `linear-gradient(to right, #e0e7ff ${percentage}%, #ffffff ${percentage}%)`;
+        }
+      }).then(response => {
+        alert('上传成功！');
+        getData();
+        uploadButton.style.display = '';
+        uploadField.style.background = '';
+        uploadButton.textContent = '选择文件';
+        dropZoneText.textContent = '拖拽文件到这里，或点击选择';
+        fileInput.value = '';
+      }).catch(error => {
+        alert('上传失败，请重试！');
+        uploadButton.style.display = '';
+        uploadField.style.background = '#fee2e2';
+        uploadButton.textContent = '上传失败[重新上传]';
+        dropZoneText.textContent = '拖拽文件到这里，或点击选择';
+      });
+    }
+
+    function uploadImage() {
+      const repo = document.getElementById('repo').value;
+      const prefix = document.getElementById('prefix').value;
+      const image = document.getElementById('image').value;
+      const tag = document.getElementById('tag').value;
+      const username = document.getElementById('username').value;
+      const password = document.getElementById('password').value;
+      const imageFile = document.getElementById('imageFile').value;
+      const skipSSLVerify = document.getElementById('skipSSLVerify').value;
+      if (!imageFile) { alert("请选择一个离线镜像包"); return; }
+      commandInput.value = `image-push ${imageFile} ${repo} ${prefix} ${image} ${tag} ${username} ${password} ${skipSSLVerify}`;
+      sendCommand();
+    }
+
+    // ======================= 镜像管理（对标 skopeo） =======================
+    function mgrGetBase() {
+      return {
+        registry: document.getElementById('mgr-registry').value.trim(),
+        image: document.getElementById('mgr-image').value.trim(),
+        user: document.getElementById('mgr-user').value.trim(),
+        pass: document.getElementById('mgr-pass').value.trim(),
+        tls: document.getElementById('mgr-tls').checked ? 'false' : 'true'
+      };
+    }
+    function mgrOut(msg) {
+      document.getElementById('mgr-output').textContent = typeof msg === 'string' ? msg : JSON.stringify(msg, null, 2);
+    }
+    function mgrErr(e) {
+      const d = e && e.response && e.response.data ? e.response.data : e;
+      mgrOut('[错误] ' + (d && d.error ? d.error : (d && d.message ? d.message : JSON.stringify(d))));
+    }
+    function mgrListTags() {
+      const b = mgrGetBase();
+      if (!b.registry || !b.image) { mgrOut('请填写仓库地址和镜像名'); return; }
+      const p = new URLSearchParams({ registry: b.registry, image: b.image, user: b.user, pass: b.pass, tls: b.tls });
+      mgrOut('正在列出 tag...');
+      axios.get('/api/tags?' + p.toString())
+        .then(res => {
+          const tags = res.data.Tags || [];
+          const box = document.getElementById('mgr-taglist');
+          box.innerHTML = '';
+          if (!tags.length) { box.innerHTML = '<span class="text-gray-400 text-sm">无 tag</span>'; }
+          tags.forEach(t => {
+            const b2 = document.createElement('button');
+            b2.textContent = t;
+            b2.className = 'tag-pill';
+            b2.onclick = () => { mgrInspectTag(t); };
+            box.appendChild(b2);
+          });
+          mgrOut('共 ' + tags.length + ' 个 tag：' + (res.data.Repository || ''));
+        })
+        .catch(mgrErr);
+    }
+    function mgrInspect() {
+      const b = mgrGetBase();
+      if (!b.registry || !b.image) { mgrOut('请填写仓库地址和镜像名'); return; }
+      mgrInspectTag('');
+    }
+    function mgrInspectTag(tag) {
+      const b = mgrGetBase();
+      mgrOut('正在获取详情...');
+      axios.post('/api/inspect', { registry: b.registry, image: b.image, tag: tag, user: b.user, pass: b.pass, tls: b.tls })
+        .then(res => {
+          const d = res.data;
+          const pretty = {
+            RepoTags: d.RepoTags,
+            Architecture: d.Architecture,
+            Os: d.Os,
+            Variant: d.Variant || '',
+            Digest: d.Digest,
+            Created: d.Created,
+            DockerVersion: d.DockerVersion || '',
+            LayerCount: (d.Layers || []).length,
+            Layers: d.Layers
+          };
+          mgrOut(JSON.stringify(pretty, null, 2));
+        })
+        .catch(mgrErr);
+    }
+    function mgrDelete() {
+      const b = mgrGetBase();
+      if (!b.registry || !b.image) { mgrOut('请填写仓库地址和镜像名'); return; }
+      const tag = prompt('输入要删除的 tag（留空=最新）：');
+      if (tag === null) return;
+      if (!confirm('确认删除 ' + b.registry + '/' + b.image + ':' + (tag || 'latest') + ' ？此操作不可恢复！')) return;
+      mgrOut('正在删除...');
+      axios.post('/api/delete', { registry: b.registry, image: b.image, tag: tag, user: b.user, pass: b.pass, tls: b.tls })
+        .then(res => { mgrOut('✅ ' + res.data.message); mgrListTags(); })
+        .catch(mgrErr);
+    }
+    function mgrCopy() {
+      const src = document.getElementById('mgr-src').value.trim();
+      const dst = document.getElementById('mgr-dst').value.trim();
+      const srcCreds = document.getElementById('mgr-src-creds').value.trim();
+      const dstCreds = document.getElementById('mgr-dst-creds').value.trim();
+      if (!src || !dst) { mgrOut('请填写源镜像和目标镜像'); return; }
+      function parseRef(ref) {
+        ref = ref.replace(/^https?:\/\//, '');
+        const hasTag = ref.includes(':');
+        const lastColon = ref.lastIndexOf(':');
+        const hasSlash = ref.includes('/');
+        let registry = '', image = '', tag = '';
+        if (hasTag && (hasSlash ? lastColon > ref.lastIndexOf('/') : true)) {
+          tag = ref.substring(lastColon + 1);
+          const base = ref.substring(0, lastColon);
+          const slash = base.indexOf('/');
+          if (slash >= 0) { registry = base.substring(0, slash); image = base.substring(slash + 1); }
+          else { registry = base; }
+        } else {
+          const slash = ref.indexOf('/');
+          if (slash >= 0) { registry = ref.substring(0, slash); image = ref.substring(slash + 1); }
+          else { registry = ref; }
+        }
+        return { registry, image, tag };
+      }
+      const s = parseRef(src), d = parseRef(dst);
+      const sc = srcCreds ? srcCreds.split(':') : ['', ''];
+      const dc = dstCreds ? dstCreds.split(':') : ['', ''];
+      const body = {
+        srcRegistry: s.registry, srcImage: s.image, srcTag: s.tag,
+        srcUser: sc[0] || '', srcPass: sc[1] || '',
+        dstRegistry: d.registry, dstImage: d.image, dstTag: d.tag,
+        dstUser: dc[0] || '', dstPass: dc[1] || '',
+        tls: document.getElementById('mgr-tls').checked ? 'false' : 'true'
+      };
+      mgrOut('正在复制 ' + src + ' → ' + dst + ' ...');
+      axios.post('/api/copy', body)
+        .then(res => { mgrOut('✅ ' + res.data.message + '\n\n' + (res.data.output || '')); })
+        .catch(mgrErr);
+    }
+
+    function deleteFile() {
+      axios.delete('/files').then(response => {
+        getData();
+        alert('清理成功！');
+      }).catch(error => {
+        alert('获取数据失败，请重试！');
+      });
+    }
+
+    function getData() {
+      const url = '/files';
+      const tableBody = document.querySelector('#recordTable tbody');
+      tableBody.innerHTML = '';
+      imageFileSelect.innerHTML = '<option value="">选择镜像包</option>';
+      axios.get(url)
+        .then(response => {
+          const records = response.data;
+          imageFileSelect.innerHTML = '<option value="">选择镜像包</option>';
+          tableBody.innerHTML = '';
+          if (!records || !records.length) {
+            const option = document.createElement('option');
+            option.value = "";
+            option.textContent = "没有可用的镜像包，请先上传";
+            imageFileSelect.appendChild(option);
+            const row = document.createElement('tr');
+            row.innerHTML = '<td colspan="2" class="p-6 text-center text-gray-500">没有可用的镜像记录</td>';
+            tableBody.appendChild(row);
+          } else {
+            records.forEach(({ name, address }) => {
+              const row = document.createElement('tr');
+              row.innerHTML = `<td class="font-medium">${name}</td><td class="text-gray-500 font-mono text-xs">${address}</td>`;
+              tableBody.appendChild(row);
+              const option = document.createElement('option');
+              option.value = address;
+              option.textContent = name;
+              imageFileSelect.appendChild(option);
             });
+          }
+        })
+        .catch(error => alert('获取数据失败，请重试！'));
+    }
+
+    // 拖拽上传
+    document.addEventListener("DOMContentLoaded", function() {
+      const dropZone = document.getElementById('dropZone');
+      const uploadInput = document.getElementById('uploadFile');
+      dropZone.addEventListener('dragover', function(e) { e.preventDefault(); e.stopPropagation(); dropZone.classList.add('dragover'); });
+      dropZone.addEventListener('dragleave', function(e) { e.preventDefault(); e.stopPropagation(); dropZone.classList.remove('dragover'); });
+      dropZone.addEventListener('drop', function(e) {
+        e.preventDefault(); e.stopPropagation(); dropZone.classList.remove('dragover');
+        const files = e.dataTransfer.files;
+        if (files.length > 0) {
+          uploadInput.files = files;
+          handleFileSelect({ target: uploadInput });
         }
+      });
+    });
 
-
-        // 调用渲染函数
-        renderFAQs();
-        term.open(document.querySelector('#terminal')); // 挂载
-        // 确保终端的大小为100%
-        
-        // 动态计算列数
-        function resizeTerminal() {
-            const terminalElement = document.getElementById('terminal');
-            const width = terminalElement.getBoundingClientRect().width; // 获取容器宽度
-            const charWidth = 9; // 每个字符的宽度（像素）
-            const cols = Math.floor(width / charWidth) - 5; // 计算列数
-            const rows = 30; // 设置行数
-            term.resize(cols, rows); // 设置终端大小
-        }
-        window.addEventListener('resize', resizeTerminal);
-        resizeTerminal(); // 初始化时调整终端大小
-        const socket = new WebSocket(`ws://${window.location.host}/webterminal`); // 创建WebSocket连接
-        const commandInput = document.getElementById("commandInput");
-        const imageFileSelect = document.getElementById('imageFile');
-        const sendButton = document.getElementById("sendButton");
-
-        socket.onmessage = (event) => { // 收到来自服务器的WebSocket消息  
-            const data = event.data.replace(/\r?\n/g, '\r\n'); // 预处理换行符
-            console.log('socket.onmessage:', event.data);
-            
-            // 使用正则表达式替换方括号内容的颜色
-            const coloredData = data.replace(/\[(INFO|DEBUG|ERROR)\]/g, (match) => {
-                let colorCode;
-                switch (match) {
-                    case '[INFO]':
-                        colorCode = '32'; // 绿色
-                        break;
-                    case '[DEBUG]':
-                        colorCode = '34'; // 蓝色
-                        break;
-                    case '[ERROR]':
-                        alert("执行失败" + data)
-                        colorCode = '31'; // 红色
-                        break;
-                    default:
-                        colorCode = '0'; // 默认颜色
-                }
-                return `\x1b[${colorCode}m${match}\x1b[0m`; // 返回带颜色的方括号内容
-            });
-
-            // 向 xterm 对象写入数据
-            term.write(`${coloredData}`);
-        };
-
-        sendButton.addEventListener("click", function() {
-            sendCommand();
-        });
-
-        // 允许按回车发送命令
-        commandInput.addEventListener("keypress", function(event) {
-            if (event.key === "Enter") {
-                sendCommand();
-            }
-        });
-
-        function sendCommand() {
-            const command = commandInput.value.trim();
-            if (command) {
-                socket.send(command); // 发送命令
-
-                // ANSI 转义序列设置颜色
-                const colorCode = "32"; // 绿色
-                const resetCode = "0"; // 重置颜色
-
-                // 使用 ANSI 转义序列写入命令
-                term.write(`\x1b[${colorCode}m> ${command}\x1b[${resetCode}m\r\n`); // 向 xterm 对象写入数据
-                commandInput.value = ""; // 清空输入框
-            }
-        }
-
-        function uploadFile() {
-            const fileInput = document.getElementById('uploadFile');
-            const file = fileInput.files[0];
-            if (!file) {
-                document.getElementById('uploadFile').click()
-            }
-            uploadSelectedFile()
-        }
-
-        function uploadSelectedFile() {
-            const fileInput = document.getElementById('uploadFile');
-            const imageFile = localStorage.getItem('imageFile');
-            const file = fileInput.files[0];
-            const url = '/upload';
-            const uploadButton = document.getElementById('uploadButton');
-            const uploadField = document.getElementById('dropZone');
-            const dropZoneText = document.getElementById('dropZoneText');
-            if (!file) {
-                return;
-            }
-            const formData = new FormData();
-            formData.append('file', file);
-            uploadButton.style.display = 'none';
-            axios.post(url, formData, {
-                onUploadProgress: function(progressEvent) {
-                    const total = progressEvent.total;
-                    const current = progressEvent.loaded;
-                    const percentage = Math.round((current / total) * 100);
-
-                    // 更新按钮文本为上传进度
-                    dropZoneText.textContent = `上传中... ${percentage}%`;
-                    uploadField.style.background = `linear-gradient(to right, #e0e7ff ${percentage}%, #ffffff ${percentage}%)`;
-                }
-            }).then(response => {
-                alert('上传成功！');
-                getData();
-                uploadButton.style.display = 'block';
-                uploadField.style.background = ''; // 恢复为默认背景
-                uploadButton.textContent = '选择文件'; // 恢复按钮文本
-                dropZoneText.textContent = `拖拽文件到这里或点击选择文件`
-                fileInput.value = ''; // 清空文件输入框
-            }).catch(error => {
-                alert('上传失败，请重试！');
-                uploadButton.style.display = 'block';
-                uploadField.style.background = '#f44336'; // 设置为红色
-                uploadButton.textContent = '上传失败[重新上传]'; // 更新按钮文本
-                dropZoneText.textContent = `拖拽文件到这里或点击选择文件`
-            });
-        }
-
-        function uploadImage() {
-            const repo = document.getElementById('repo').value;
-            const prefix = document.getElementById('prefix').value;
-            const image = document.getElementById('image').value;
-            const tag = document.getElementById('tag').value;
-            const username = document.getElementById('username').value;
-            const password = document.getElementById('password').value;
-            const imageFile = document.getElementById('imageFile').value;
-            const skipSSLVerify = document.getElementById('skipSSLVerify').value;
-            if (!imageFile) {
-                alert("请选择一个离线镜像包")
-                return
-            }
-            commandInput.value = `docker-tar-push ${imageFile} ${repo} ${prefix} ${image} ${tag} ${username} ${password} ${skipSSLVerify}`;
-            sendCommand()
-        }
-
-        // ======================= 镜像管理（对标 skopeo） =======================
-        function mgrGetBase() {
-            return {
-                registry: document.getElementById('mgr-registry').value.trim(),
-                image: document.getElementById('mgr-image').value.trim(),
-                user: document.getElementById('mgr-user').value.trim(),
-                pass: document.getElementById('mgr-pass').value.trim(),
-                tls: document.getElementById('mgr-tls').checked ? 'false' : 'true'
-            }
-        }
-        function mgrOut(msg) {
-            document.getElementById('mgr-output').textContent = typeof msg === 'string' ? msg : JSON.stringify(msg, null, 2);
-        }
-        function mgrErr(e) {
-            const d = e && e.response && e.response.data ? e.response.data : e;
-            mgrOut('[错误] ' + (d && d.error ? d.error : (d && d.message ? d.message : JSON.stringify(d))));
-        }
-        // 列出 tag
-        function mgrListTags() {
-            const b = mgrGetBase();
-            if (!b.registry || !b.image) { mgrOut('请填写仓库地址和镜像名'); return; }
-            const p = new URLSearchParams({ registry: b.registry, image: b.image, user: b.user, pass: b.pass, tls: b.tls });
-            mgrOut('正在列出 tag...');
-            axios.get('/api/tags?' + p.toString())
-                .then(res => {
-                    const tags = res.data.Tags || [];
-                    const box = document.getElementById('mgr-taglist');
-                    box.innerHTML = '';
-                    if (!tags.length) { box.innerHTML = '<span class="text-gray-500">无 tag</span>'; }
-                    tags.forEach(t => {
-                        const b2 = document.createElement('button');
-                        b2.textContent = t;
-                        b2.className = 'px-3 py-1 rounded bg-gray-200 hover:bg-blue-100 text-sm';
-                        b2.onclick = () => { mgrInspectTag(t); };
-                        box.appendChild(b2);
-                    });
-                    mgrOut('共 ' + tags.length + ' 个 tag：' + (res.data.Repository || ''));
-                })
-                .catch(mgrErr);
-        }
-        // 查看详情（默认 tag 为空=最新）
-        function mgrInspect() {
-            const b = mgrGetBase();
-            if (!b.registry || !b.image) { mgrOut('请填写仓库地址和镜像名'); return; }
-            mgrInspectTag('');
-        }
-        function mgrInspectTag(tag) {
-            const b = mgrGetBase();
-            mgrOut('正在获取详情...');
-            axios.post('/api/inspect', { registry: b.registry, image: b.image, tag: tag, user: b.user, pass: b.pass, tls: b.tls })
-                .then(res => {
-                    const d = res.data;
-                    const pretty = {
-                        RepoTags: d.RepoTags,
-                        Architecture: d.Architecture,
-                        Os: d.Os,
-                        Variant: d.Variant || '',
-                        Digest: d.Digest,
-                        Created: d.Created,
-                        DockerVersion: d.DockerVersion || '',
-                        LayerCount: (d.Layers || []).length,
-                        Layers: d.Layers
-                    };
-                    mgrOut(JSON.stringify(pretty, null, 2));
-                })
-                .catch(mgrErr);
-        }
-        // 删除镜像
-        function mgrDelete() {
-            const b = mgrGetBase();
-            if (!b.registry || !b.image) { mgrOut('请填写仓库地址和镜像名'); return; }
-            const tag = prompt('输入要删除的 tag（留空=最新）：');
-            if (tag === null) return;
-            if (!confirm('确认删除 ' + b.registry + '/' + b.image + ':' + (tag || 'latest') + ' ？此操作不可恢复！')) return;
-            mgrOut('正在删除...');
-            axios.post('/api/delete', { registry: b.registry, image: b.image, tag: tag, user: b.user, pass: b.pass, tls: b.tls })
-                .then(res => { mgrOut('✅ ' + res.data.message); mgrListTags(); })
-                .catch(mgrErr);
-        }
-        // 复制迁移
-        function mgrCopy() {
-            const src = document.getElementById('mgr-src').value.trim();
-            const dst = document.getElementById('mgr-dst').value.trim();
-            const srcCreds = document.getElementById('mgr-src-creds').value.trim();
-            const dstCreds = document.getElementById('mgr-dst-creds').value.trim();
-            if (!src || !dst) { mgrOut('请填写源镜像和目标镜像'); return; }
-            // 解析 registry/image[:tag]
-            function parseRef(ref) {
-                ref = ref.replace(/^https?:\/\//, '');
-                const hasTag = ref.includes(':');
-                const lastColon = ref.lastIndexOf(':');
-                const hasSlash = ref.includes('/');
-                // 冒号在最后一个斜杠之后才算 tag
-                let registry = '', image = '', tag = '';
-                if (hasTag && (hasSlash ? lastColon > ref.lastIndexOf('/') : true)) {
-                    tag = ref.substring(lastColon + 1);
-                    const base = ref.substring(0, lastColon);
-                    const slash = base.indexOf('/');
-                    if (slash >= 0) { registry = base.substring(0, slash); image = base.substring(slash + 1); }
-                    else { registry = base; }
-                } else {
-                    const slash = ref.indexOf('/');
-                    if (slash >= 0) { registry = ref.substring(0, slash); image = ref.substring(slash + 1); }
-                    else { registry = ref; }
-                }
-                return { registry, image, tag };
-            }
-            const s = parseRef(src), d = parseRef(dst);
-            const sc = srcCreds ? srcCreds.split(':') : ['', ''];
-            const dc = dstCreds ? dstCreds.split(':') : ['', ''];
-            const body = {
-                srcRegistry: s.registry, srcImage: s.image, srcTag: s.tag,
-                srcUser: sc[0] || '', srcPass: sc[1] || '',
-                dstRegistry: d.registry, dstImage: d.image, dstTag: d.tag,
-                dstUser: dc[0] || '', dstPass: dc[1] || '',
-                tls: document.getElementById('mgr-tls').checked ? 'false' : 'true'
-            };
-            mgrOut('正在复制 ' + src + ' → ' + dst + ' ...');
-            axios.post('/api/copy', body)
-                .then(res => { mgrOut('✅ ' + res.data.message + '\n\n' + (res.data.output || '')); })
-                .catch(mgrErr);
-        }
-
-        function deleteFile() {
-            const url = '/files';
-            axios.delete(url).then(response => {
-                const records = response.data;
-                getData();
-                alert('清理成功！' + records);
-                // 处理成功响应，例如更新UI或显示成功消息
-            }).catch(error => {
-                alert('获取数据失败，请重试！');
-            });
-        }
-
-        function getData() {
-            const url = '/files';
-            const tableBody = document.querySelector('#recordTable tbody');
-            // 清空表格数据
-            tableBody.innerHTML = '';
-            imageFileSelect.innerHTML = '<option value="">选择镜像包</option>'; // 清空下拉框
-
-            axios.get(url)
-            .then(response => {
-                const records = response.data;
-                // 清空下拉框
-                imageFileSelect.innerHTML = '<option value="">选择镜像包</option>'; // 清空下拉框
-                tableBody.innerHTML = ''; // 清空表格数据
-                if (records == null) {
-                    // 如果没有记录，添加提示选项和消息
-                    const option = document.createElement('option');
-                    option.value = ""; // 默认值
-                    option.textContent = "没有可用的镜像包, 请先上传"; // 提示文本
-                    imageFileSelect.appendChild(option);
-
-                    const row = document.createElement('tr');
-                    row.classList.add('border-b', 'border-opacity-20', 'border-gray-300', 'bg-gray-50');
-
-                    const messageCell = document.createElement('td');
-                    messageCell.classList.add('p-3', 'text-center', 'text-gray-600', 'font-semibold', 'col-span-2'); // 让消息跨越两列
-                    messageCell.textContent = "没有可用的镜像记录";
-                    row.appendChild(messageCell);
-                    tableBody.appendChild(row);
-                } else {
-                    // 如果有记录，填充表格和下拉框
-                    records.forEach(({ name, address }) => {
-                        // 填充表格
-                        const row = document.createElement('tr');
-                        row.classList.add('border-b', 'border-opacity-20', 'border-gray-300', 'bg-gray-50');
-
-                        row.innerHTML = `
-                            <td class="p-3">${name}</td>
-                            <td class="p-3">${address}</td>
-                        `;
-                        tableBody.appendChild(row);
-
-                        // 填充下拉框
-                        const option = document.createElement('option');
-                        option.value = address; // 或者使用其他唯一标识符
-                        option.textContent = name; // 显示的文本
-                        imageFileSelect.appendChild(option);
-                    });
-                }
-            })
-            .catch(error => {
-                alert('获取数据失败，请重试！');
-            });
-
-        }
-
-        document.addEventListener("DOMContentLoaded", function() {
-            const dropZone = document.getElementById('dropZone');
-            const uploadInput = document.getElementById('uploadFile');
-
-            dropZone.addEventListener('dragover', function(e) {
-                e.preventDefault();
-                e.stopPropagation();
-                dropZone.classList.add('dragover');
-            });
-
-            dropZone.addEventListener('dragleave', function(e) {
-                e.preventDefault();
-                e.stopPropagation();
-                dropZone.classList.remove('dragover');
-            });
-
-            dropZone.addEventListener('drop', function(e) {
-                e.preventDefault();
-                e.stopPropagation();
-                dropZone.classList.remove('dragover');
-
-                const files = e.dataTransfer.files;
-                if (files.length > 0) {
-                    uploadInput.files = files;
-                    handleFileSelect({ target: uploadInput });
-                }
-            });
-
-        });
-        function handleFileSelect(event) {
-            const fileInput = event.target;
-            const dropZoneText = document.getElementById('dropZoneText');
-
-            if (fileInput.files.length > 0) {
-                const fileName = fileInput.files[0].name;
-                dropZoneText.textContent = `已选择文件: ${fileName}`;
-                const uploadButton = document.getElementById('uploadButton');
-                uploadButton.textContent = '上传文件'; 
-                console.log(fileName);
-                uploadFile()
-            }
-        }
-            // 异步请求页面进入时的数据
-        window.addEventListener('DOMContentLoaded', () => {
-            getData()
-        });
-    </script>
+    function handleFileSelect(event) {
+      const fileInput = event.target;
+      const dropZoneText = document.getElementById('dropZoneText');
+      if (fileInput.files.length > 0) {
+        const fileName = fileInput.files[0].name;
+        dropZoneText.textContent = `已选择文件: ${fileName}`;
+        document.getElementById('uploadButton').textContent = '上传文件';
+        uploadFile();
+      }
+    }
+  </script>
 </body>
 </html>
