@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"embed"
 	"encoding/json"
 	"fmt"
@@ -404,8 +405,17 @@ func handleCommand(s *melody.Session, command string) error {
 		go func() {
 			s.Set("taskInProgress", true)
 			defer s.Set("taskInProgress", false)
+			// 执行前：打印完整命令参数，方便定位
+			s.Write([]byte("[推送前] 执行命令:\n"))
+			s.Write([]byte("  skopeo copy docker-archive:" + tarFile + " -> " + dest + "\n"))
+			s.Write([]byte(fmt.Sprintf("  目标镜像: %s/%s/%s:%s | TLS 校验: %s | 认证: %s****\n", registry, prefix, image, tag, tlsVerify, username)))
+			s.Write([]byte("[推送中] skopeo 正在复制镜像层...\n"))
 			if err := executeDockerTarPush(s, append([]string{"skopeo"}, skopeoArgs...)); err != nil {
-				s.Write([]byte("[ERROR] " + err.Error() + "\n"))
+				// 失败：打印错误 + 诊断提示
+				s.Write([]byte("\n[失败] 推送失败: " + err.Error() + "\n"))
+				s.Write([]byte(diagnosePushError(err.Error(), tlsVerify, registry)))
+			} else {
+				s.Write([]byte("\n[成功] 镜像已推送到 " + dest + "\n"))
 			}
 		}()
 		return s.Write([]byte("推送中\n"))
@@ -486,16 +496,17 @@ func executeDockerTarPush(s *melody.Session, runArgs []string) error {
 		return fmt.Errorf("failed to start command: %s", err)
 	}
 
-	// 实时读取输出
+	// 收集 stderr 用于失败诊断
+	var stderrBuf bytes.Buffer
+	var wg sync.WaitGroup
+
+	// 实时读取 stdout
 	go func() {
 		defer stdout.Close()
 		buf := make([]byte, 1024)
 		for {
 			n, err := stdout.Read(buf)
 			if n > 0 {
-				// 将输出发送到 WebSocket
-				// 这里需要将输出发送到 WebSocket 连接
-				// 假设有一个全局的 WebSocket 连接变量 conn
 				s.Write(buf[:n])
 			}
 			if err != nil {
@@ -504,14 +515,17 @@ func executeDockerTarPush(s *melody.Session, runArgs []string) error {
 		}
 	}()
 
+	// 实时读取 stderr（转发 + 收集）
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		defer stderr.Close()
 		buf := make([]byte, 1024)
 		for {
 			n, err := stderr.Read(buf)
 			if n > 0 {
-				// 将错误输出发送到 WebSocket
 				s.Write(buf[:n])
+				stderrBuf.Write(buf[:n])
 			}
 			if err != nil {
 				break
@@ -520,9 +534,43 @@ func executeDockerTarPush(s *melody.Session, runArgs []string) error {
 	}()
 
 	// 等待命令完成
+	var waitErr error
 	if err := cmd.Wait(); err != nil {
-		return fmt.Errorf("command execution failed: %s", err)
+		waitErr = err
 	}
-
+	// 等 stderr 读取完再取内容
+	wg.Wait()
+	stderrStr := strings.TrimSpace(stderrBuf.String())
+	if waitErr != nil {
+		// 把 skopeo 的 stderr 错误文本附加进 error，供诊断命中关键词
+		return fmt.Errorf("command execution failed: %s | stderr: %s", waitErr, stderrStr)
+	}
 	return nil
+}
+
+// diagnosePushError 根据 skopeo 报错信息给出排查方向（失败日志增强）
+func diagnosePushError(errMsg, tlsVerify, registry string) string {
+	e := strings.ToLower(errMsg)
+	var hints []string
+	switch {
+	case strings.Contains(e, "connection refused"), strings.Contains(e, "no such host"),
+		strings.Contains(e, "dial tcp"), strings.Contains(e, "timeout"), strings.Contains(e, "i/o timeout"):
+		hints = append(hints, "【网络不通】确认目标 registry 地址 " + registry + " 可达、端口开放；若跨网段需检查防火墙/安全组")
+	case strings.Contains(e, "unauthorized"), strings.Contains(e, "401"), strings.Contains(e, "authentication required"):
+		hints = append(hints, "【认证失败】账号或密码错误，或该账号无该仓库的推送权限")
+	case strings.Contains(e, "x509"), strings.Contains(e, "certificate"), strings.Contains(e, "tls"), strings.Contains(e, "https"):
+		hints = append(hints, "【TLS/证书问题】若 registry 是自签证书或 HTTP 明文，请将 skipSSL 设为 true（跳过 TLS 校验）")
+	case strings.Contains(e, "name unknown"), strings.Contains(e, "repository name not known"), strings.Contains(e, "not found"):
+		hints = append(hints, "【仓库不存在】目标镜像前缀/仓库未创建，需先在 registry 中创建该命名空间/项目")
+	case strings.Contains(e, "digest"), strings.Contains(e, "blob"), strings.Contains(e, "manifest"):
+		hints = append(hints, "【镜像层问题】镜像包可能损坏或不完整，建议重新导出镜像包")
+	default:
+		hints = append(hints, "【其他】请检查 skopeo 输出详情；可尝试先手动在容器内执行该 skopeo copy 命令定位")
+	}
+	var b strings.Builder
+	b.WriteString("  排查建议:\n")
+	for _, h := range hints {
+		b.WriteString("  - " + h + "\n")
+	}
+	return b.String()
 }
