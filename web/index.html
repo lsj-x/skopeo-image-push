@@ -135,10 +135,16 @@
 
     /* 输出框 */
     .output {
-      background: #0f172a; color: #4ade80; border-radius: 10px;
+      background: #1e1e2e; color: #cdd6f4; border-radius: 10px;
       padding: 14px 16px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 12px; min-height: 100px; white-space: pre-wrap; word-break: break-all;
+      font-size: 12px; min-height: 100px; max-height: 320px; overflow-y: auto;
+      white-space: pre-wrap; word-break: break-all;
+      box-shadow: 0 4px 24px rgba(30,30,46,.25), inset 0 0 0 1px rgba(205,214,244,.08);
+      line-height: 1.5;
     }
+    .output::-webkit-scrollbar { width: 8px; }
+    .output::-webkit-scrollbar-thumb { background: #585b7a; border-radius: 4px; }
+    .output::-webkit-scrollbar-track { background: transparent; }
 
     /* tag 列表 */
     .tag-pill {
