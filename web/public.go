@@ -18,7 +18,7 @@ import (
 	"github.com/silenceper/log"
 )
 
-//go:embed index.html test.html static/*
+//go:embed index.html static/*
 var staticFiles embed.FS
 
 var (
@@ -430,8 +430,9 @@ func executeDockerTarPush(s *melody.Session, runArgs []string) error {
 	// runArgs = append(runArgs, args...) // 将用户输入的命令参数添加到 args 中
 
 	// 创建命令
-	cmd := exec.Command(runArgs[0], runArgs[1:]...) // 使用当前目录下的 docker-tar-push.exe
-	cmd.Dir = uploadDir                             // 设置工作目录为 /upload
+	cmd := exec.Command(runArgs[0], runArgs[1:]...) // 使用 skopeo
+	// 不切换工作目录：保持容器默认 WORKDIR (/app)，
+	// 使命令里的相对路径 uploads/xxx.tar 能正确解析到 /app/uploads/xxx.tar
 
 	// 创建管道
 	stdout, err := cmd.StdoutPipe()

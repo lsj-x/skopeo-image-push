@@ -1,200 +1,132 @@
-# 一、镜像UI上传工具（skopeo 版）
+# skopeo-image-push
 
-> - 背景：[open：在Harbor UI界面实现镜像上传/下载](https://github.com/goharbor/harbor/issues/17028) + [由监管要求下架 dockerhub 镜像](https://www.geekery.cn/free-service/docker-hub-mirror.html) 
-> - 想法：解决小白在不熟悉docker、不会代理拉取镜像或者内网情况下上传镜像的问题
-> - 思路：简单通过已有的离线镜像包([如何制作/获取离线镜像包](#))，直接通过UI上传
-> - 上传方式：服务端容器内调用 **skopeo** 工具推送（支持 docker-archive + OCI 双格式，兼容 Harbor / 阿里云 / 华为云 / Docker Hub）
+镜像 UI 上传与可视化管理工具。浏览器上传离线镜像包（tar），服务端容器内调用 **skopeo** 推送，同时提供对标 skopeo 的镜像管理功能（列出 Tag / 查看详情 / 复制迁移 / 删除）。
 
-![](./docs/skopeo-image-push.jpg)
+- **仓库**：https://github.com/lsj-x/skopeo-image-push
+- **Docker 镜像**：`lsj171/skopeo-image-push:latest`
+- **许可**：MIT
 
-# 二、项目使用和注意
+## 特性
 
-## 2.1 运行项目
+- **浏览器上传离线镜像包**：支持 `docker-archive` 和 `OCI` 两种格式（`docker save` / `skopeo` 导出的 tar）
+- **服务端 skopeo 推送**：容器内执行 `skopeo copy`，性能与可靠性接近原生 docker push
+- **兼容主流 Registry**：Harbor / 阿里云 / 华为云 / Docker Hub / zot（skopeo 自动处理认证）
+- **镜像管理面板**（页面可视化 + 后台 skopeo 执行）：
+  - 列出 Tag（`skopeo list-tags`）
+  - 查看详情（`skopeo inspect`）：架构 / OS / 层数 / digest / 创建时间
+  - 复制 / 迁移（`skopeo copy`）：registry → registry，跨仓库 / 跨环境搬镜像
+  - 删除镜像（`skopeo delete`）：按 tag 删除（二次确认）
+- **实时日志**：WebSocket 把 skopeo 执行日志实时推送到页面终端
 
-**资源下载**
-- 二进制工具下载: [skopeo-image-push](https://github.com/lsj-x/skopeo-image-push/releases/latest)
-- 常用离线镜像包下载: [nginx、mysql、echo-server](https://github.com/lsj-x/skopeo-image-push/releases/latest)
+## 快速开始
 
-
-**项目运行（方式一：直接运行/二进制）**
-
-- **linux**: ./skopeo-image-push server --port=8088
-- **windows**: ./skopeo-image-push.exe server --port=8088
-
-## 2.2 部署（三种方式，推荐用 scripts/deploy.sh）
-
-> 一键部署脚本参考同仓库 oci-image-uploader 的工程化方案，支持 docker / compose / k8s 三种模式。
-
-### 方式一：Docker 单机运行
+### 方式一：Docker 单机（推荐，最快）
 
 ```bash
-# 构建并运行（默认端口 8088）
-./scripts/deploy.sh docker
+docker pull lsj171/skopeo-image-push:latest
 
-# 自定义端口
-./scripts/deploy.sh docker --port 9090
-```
-
-等价命令：
-```bash
-docker build -t skopeo-image-push:latest .
 docker run -d --name skopeo-image-push --restart unless-stopped \
-  -p 8088:8088 -v skopeo-image-push-uploads:/app/uploads skopeo-image-push:latest
+  -p 8088:8088 \
+  -v skopeo-image-push-uploads:/app/uploads \
+  lsj171/skopeo-image-push:latest
+
 # 访问：http://localhost:8088/static/
 ```
 
-### 方式二：Docker Compose 一键（前端 + zot Registry）
+### 方式二：一键脚本
 
 ```bash
+# Docker 单机（默认端口 8088）
+./scripts/deploy.sh docker
+
+# Docker Compose 一键（上传工具 + zot Registry）
 ./scripts/deploy.sh compose
-# 或
-cd docker && docker compose up -d --build
 
-# 访问：
-#   前端上传页: http://localhost:8088/static/
-#   zot API:    http://localhost:5000/v2/_catalog
+# Kubernetes
+./scripts/deploy.sh k8s
 ```
 
-### 方式三：Kubernetes
+### 方式三：源码构建
 
 ```bash
-# 需要 kubectl 且集群就绪
-./scripts/deploy.sh k8s
+go mod tidy
+go run ./ server            # 开发模式
 
-# 指定命名空间 / 镜像标签 / zot 密码
-./scripts/deploy.sh k8s --namespace prod --tag registry.example.com/skopeo-image-push:v1.0 --zot-pass mysecret
-
-# 访问：
-#   kubectl port-forward -n skopeo-image-push svc/skopeo-image-push 8088:8088
-#   然后访问 http://localhost:8088/static/
+docker build -t skopeo-image-push:latest .
+docker run -d --name skopeo-image-push -p 8088:8088 skopeo-image-push:latest
 ```
 
-### deploy.sh 参数总览
+## 使用说明
+
+### 1. 上传镜像
+
+1. 制作离线镜像包：`docker save -o nginx.tar nginx:latest`
+2. 打开上传页，把 `nginx.tar` 拖入/上传
+3. 填写目标：仓库地址、镜像前缀/项目组、镜像名、Tag、账号、密码
+4. 点击「上传镜像包」，页面终端实时显示 skopeo 推送进度
+
+### 2. 镜像管理
+
+在「镜像管理」面板填写仓库地址 + 镜像名 + 可选账号密码：
+
+- **列出 Tag**：展示该仓库全部 tag，点击可查看详情
+- **查看详情**：展示架构 / OS / 层数 / digest / 创建时间
+- **复制 / 迁移**：填源镜像（`registry/ns/img:tag`）+ 目标镜像，一键跨仓库搬
+- **删除镜像**：填 tag，二次确认后删除
+
+## 部署脚本参数
 
 | 参数 | 说明 | 默认 |
 |------|------|------|
-| `docker\|compose\|k8s` | 部署模式 | docker |
+| `docker` / `compose` / `k8s` | 部署模式 | docker |
 | `--port N` | 宿主机端口（docker/compose） | 8088 |
 | `--namespace NS` | K8s 命名空间 | skopeo-image-push |
 | `--tag TAG` | 镜像标签 | skopeo-image-push:latest |
 | `--registry REG` | 镜像仓库前缀 | (空) |
-| `--zot-user U` | zot 用户名（k8s） | admin |
-| `--zot-pass P` | zot 密码（k8s） | admin123 |
+| `--zot-user U` / `--zot-pass P` | zot 账号（k8s 模式） | admin / admin123 |
 
-### 目录结构
+## 目录结构
 
 ```
 skopeo-image-push/
-├── Dockerfile            # 构建镜像（含 skopeo）
+├── Dockerfile              # 构建镜像（含 skopeo v1.25）
 ├── docker/
-│   ├── docker-compose.yml # 前端 + zot 一键
-│   └── zot/config.json    # zot 配置
+│   ├── docker-compose.yml  # 上传工具 + zot 一键
+│   └── zot/config.json     # zot 配置
 ├── k8s/
 │   ├── namespace.yaml
-│   ├── zot/              # zot 的 K8s 清单
-│   └── uploader/         # 前端服务的 K8s 清单（deployment/service/ingress/pvc）
+│   ├── zot/                # zot 的 K8s 清单（deployment/service/pvc/secret/configmap）
+│   └── uploader/           # 上传工具的 K8s 清单（deployment/service/ingress/pvc）
 ├── scripts/
-│   └── deploy.sh         # 一键部署脚本
-├── web/                  # Go 前端 + 服务端
-│   ├── public.go         # HTTP/WebSocket 服务
-│   └── index.html        # 上传页面
-├── pkg/push/             # 上传逻辑
-├── cmd/                  # CLI 命令
+│   └── deploy.sh           # 一键部署脚本（docker/compose/k8s）
+├── web/                    # Go 后端 + 前端
+│   ├── public.go           # HTTP / WebSocket / REST API（list-tags/inspect/copy/delete）
+│   ├── index.html          # 上传 + 镜像管理页面
+│   └── static/             # 前端静态资源
+├── cmd/                    # CLI 命令（server / version）
+├── main.go                 # 入口
 └── README.md
 ```
 
-## 2.3 功能
+## 常用命令
 
-- 浏览器上传离线镜像包（docker save / skopeo 导出的 tar）
-- 服务端调用 **skopeo copy** 推送，支持 **docker-archive 和 OCI** 两种格式
-- 兼容 harbor / 阿里云 / 华为云 / Docker Hub（skopeo 自动处理认证）
-- **镜像管理（对标 skopeo，页面可视化 + 后台 skopeo 执行）**：
-  - **列出 Tag**（`skopeo list-tags`）：输入仓库地址+镜像名，展示全部 tag
-  - **查看详情**（`skopeo inspect`）：展示架构/OS/层数/digest/创建时间
-  - **复制/迁移**（`skopeo copy`）：registry → registry 一键搬镜像（跨仓库/跨环境）
-  - **删除镜像**（`skopeo delete`）：按 tag 删除（二次确认）
-- 支持UI模式和命令行两种模式
+```bash
+# 查看日志
+docker logs -f skopeo-image-push
 
-## 2.4 如何制作离线镜像包
+# 停止
+docker stop skopeo-image-push
 
-> [tip] 也可以参考[github-action](./github/workflows/go-binary-release.yml)里面写入需要拉取的镜像，自动通过release发布离线包(这个后续会单独提供一个分支做这个)
-
-- 国内镜像代理网站（支持大部镜像拉取）：https://docker.aityp.com/
-- 国内dockerhub代理（支持全部镜像拉取）：https://m.daocloud.io
-
-1. 拉取镜像：docker pull m.daocloud.io/library/nginx:latest
-2. 镜像打tag: docker tag m.daocloud.io/librarynginx:latest nginx:latest
-3. 保存离线镜像包：docker save -o nginx.tar nginx:latest
-4. 使用这个nginx.tar就可以通过UI直接上传到镜像仓库了
-
-都有docker了，为啥不用docker推送 ==> 有的内网环境没有docker，下载也比较麻烦，而且离线镜像包可以一开始就制作好。
-
-# 三、项目开发和维护
-
-**提交issue**
-- 提交bug：https://github.com/lsj-x/skopeo-image-push/issues/new/choose
-- 提交需求：https://github.com/lsj-x/skopeo-image-push/issues/new/choose
-
-
-**本地开发**
-
-- go mod tidy
-- go run ./ server
-
-- docker build -t skopeo-image-push:latest  .
-- docker run -d --name skopeo-image-push -p 8088:8088 skopeo-image-push:latest
-
-
-**实现热加载**
-
-- go get -u github.com/cosmtrek/air
-- air init
-- air
-
-
-
-
-**TODO**
-
-- [x] dockerfile打包
-- [ ] 流水线自动打包linux+windows+docker仓库 + 自动发布tag
-- [ ] YAML适配
-- [x] 支持阿里云推送
-- [ ] 支持华为云和dockerhub等标准场景（网络限制，测试不了dockerhub）
-- [ ] 支持默认追加https://
-- [ ] 支持上传成功后提示 
-- [ ] 支持界面下载镜像和对接harbor
-- [ ] 解决华为云推送的时候授权问题华为云的scope="repository:name404/alist:" 似乎需要适配下
-```
-2025/01/08 13:02:05 push.go:243: [INFO] Received Www-Authenticate header: Bearer realm="https://swr.cn-north-4.myhuaweicloud.com/swr/auth/v2/registry/auth/",service="dockyard",scope="repository:name404/alist:"
-2025/01/08 13:02:05 auth.go:107: [INFO] Parsed Www-Authenticate header - realm: https://swr.cn-north-4.myhuaweicloud.com/swr/auth/v2/registry/auth/, service: dockyard, scope: repository:name404/alist:,push
-2025/01/08 13:02:05 auth.go:22: [INFO] Parsed Www-Authenticate header - realm: https://swr.cn-north-4.myhuaweicloud.com/swr/auth/v2/registry/auth/, service: dockyard, scope: repository:name404/alist:,push
-2025/01/08 13:02:05 auth.go:31: [INFO] Constructed token request data: map[password:[355d42dfa6a82ad2ea20f69d4f846522f59b3a4d116b2180115c5a789dea9cf9] scope:[repository:name404/alist:,push] service:[dockyard] username:[cn-north-4@9OU2ASO8F9VIDXZAXKC6]]
-2025/01/08 13:02:05 auth.go:44: [INFO] Sending token request to https://swr.cn-north-4.myhuaweicloud.com/swr/auth/v2/registry/auth/
-2025/01/08 13:02:05 auth.go:53: [INFO] Received token response with status code: 404
-2025/01/08 13:02:05 auth.go:57: [ERROR] Token request failed with status code: 404
-
+# Compose 停止/查看
+cd docker && docker compose down
+cd docker && docker compose logs -f
 ```
 
-# 四、关于
+## 设计说明
 
-- 代码前端使用的html+axios+tailwind，后端使用go；为了快速实现功能，代码可能没有太规范，有想法一起开发的欢迎提交PR
-- GO推送镜像代码参考：https://github.com/silenceper/docker-tar-push （改造实现了指定项目组 + 支持阿里云仓库认证）
-- HOW-TO-SOS维护项目: https://howtosos.eryajf.net/
-- github推拉代码失败：https://whatismyipaddress.com/hostname-ip
-
-
-**contributors**
-
-<a href="https://github.com/lsj-x/skopeo-image-push/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=lsj-x/skopeo-image-push" />
-</a>
-
-## Star History Chart
-
-
-[![Star History Chart](https://api.star-history.com/svg?repos=lsj-x/skopeo-image-push&type=Date)](https://star-history.com/#lsj-x/skopeo-image-push&Date)
+- **为什么用 skopeo 而不是手写推送**：原项目（docker-tar-push-ui）手写了整套 OCI 推送逻辑，仅支持 docker-archive、串行无重试、不支持 OCI 格式。改用 skopeo 后，格式支持更全（docker-archive + OCI）、认证自动处理、性能更接近原生 docker push。
+- **上传流程**：浏览器上传 tar → 服务端存 `/app/uploads` → WebSocket 触发 → 容器内 `skopeo copy` → 推送到目标 Registry。
 
 ## License
 
-[MIT](./LICENSE).
+[MIT](./LICENSE)
