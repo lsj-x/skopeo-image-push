@@ -277,10 +277,10 @@
                 </div>
                 <div class="field">
                   <label>跳过 SSL 验证</label>
-                  <select id="skipSSLVerify" class="select">
-                    <option value="true">是</option>
-                    <option value="false">否</option>
-                  </select>
+                  <label class="flex items-center gap-2" style="cursor:pointer; font-size:12px;">
+                    <input type="checkbox" id="skipSSLVerify" class="w-4 h-4 accent-indigo-600" />
+                    <span>跳过 TLS 验证</span>
+                  </label>
                 </div>
               </div>
               <div class="flex gap-3 mt-2">
@@ -293,9 +293,15 @@
           <!-- 右侧：终端日志 -->
           <div class="lg:col-span-4">
             <div class="card card-pad" style="height:100%">
-              <div class="card-title">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#4f46e5" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-                推送日志
+              <div class="card-title flex items-center justify-between" style="align-items:center;">
+                <div class="flex items-center gap-2">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#4f46e5" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+                  推送日志
+                </div>
+                <div class="flex gap-2">
+                  <button type="button" onclick="downloadTerminalLog()" class="btn btn-ghost" style="font-size:11px; padding:3px 8px;" title="下载终端日志为文件">下载日志</button>
+                  <button type="button" onclick="clearTerminal()" class="btn btn-danger" style="font-size:11px; padding:3px 8px;" title="清空终端显示">清空日志</button>
+                </div>
               </div>
               <div id="terminal"></div>
               <div class="term-cmd">
@@ -452,20 +458,25 @@
 
     // 页面加载时自动填充表单
     window.onload = function() {
-      const map = { repo: 'repo', prefix: 'prefix', username: 'username', password: 'password', imageFile: 'imageFile', skipSSLVerify: 'skipSSLVerify' };
+      const map = { repo: 'repo', prefix: 'prefix', username: 'username', password: 'password', imageFile: 'imageFile' };
       Object.keys(map).forEach(k => {
         const v = localStorage.getItem(k);
         if (v && document.getElementById(map[k])) document.getElementById(map[k]).value = v;
       });
+      // skipSSLVerify 是 checkbox，用 checked 恢复
+      const ssv = localStorage.getItem('skipSSLVerify');
+      if (ssv !== null && document.getElementById('skipSSLVerify')) document.getElementById('skipSSLVerify').checked = (ssv === 'true');
       getData();
       resizeTerminal();
     };
 
     // 保存设置到 localStorage
     function saveSettings() {
-      ['repo','prefix','username','password','imageFile','skipSSLVerify'].forEach(id => {
+      ['repo','prefix','username','password','imageFile'].forEach(id => {
         localStorage.setItem(id, document.getElementById(id).value);
       });
+      // skipSSLVerify checkbox 存布尔值字符串
+      localStorage.setItem('skipSSLVerify', document.getElementById('skipSSLVerify').checked ? 'true' : 'false');
       alert('设置已保存！');
     }
 
@@ -498,6 +509,7 @@
       lineHeight: 1.4,
       cursorBlink: true
     });
+    window.term = term; // 暴露给 downloadTerminalLog/clearTerminal 等全局函数
     const faqs = [
       { question: "支持推送的平台说明(harbor、阿里云等)", answer: "- 标准兼容harbor、registry等开源镜像仓库\n- 阿里云也格外适配支持了" },
       { question: "401 UNAUTHORIZED 如何解决", answer: "传入正确的账号密码即可，或者确保镜像前缀对应的镜像仓库项目存在" },
@@ -542,6 +554,35 @@
       const rows = Math.max(10, Math.floor(height / rowH));
       term.resize(cols, rows);
     }
+
+    // 下载终端日志为文件（含滚动历史）
+    function downloadTerminalLog() {
+      if (!term) return;
+      const buf = term.buffer.active;
+      let lines = [];
+      for (let i = 0; i < buf.length; i++) {
+        lines.push(buf.getLine(i) ? buf.getLine(i).translateToString(true) : '');
+      }
+      const text = lines.join('\n');
+      if (!text.trim()) { alert('终端为空，没有日志可下载'); return; }
+      const ts = new Date().toISOString().replace(/[:.]/g, '-');
+      const blob = new Blob([text], { type: 'text/plain' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'push-log-' + ts + '.log';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }
+
+    // 清空终端显示
+    function clearTerminal() {
+      if (!term) return;
+      term.clear();
+    }
+
     window.addEventListener('resize', resizeTerminal);
 
     const socket = new WebSocket(`ws://${window.location.host}/webterminal`);
@@ -878,7 +919,7 @@
       const username = document.getElementById('username').value;
       const password = document.getElementById('password').value;
       const imageFile = document.getElementById('imageFile').value;
-      const skipSSLVerify = document.getElementById('skipSSLVerify').value;
+      const skipSSLVerify = document.getElementById('skipSSLVerify').checked ? 'true' : 'false';
       if (!imageFile) { alert("请选择一个离线镜像包"); return; }
       commandInput.value = `image-push ${imageFile} ${repo} ${prefix} ${image} ${tag} ${username} ${password} ${skipSSLVerify}`;
       sendCommand();
