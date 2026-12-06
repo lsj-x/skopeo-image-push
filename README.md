@@ -25,8 +25,10 @@
 ```bash
 docker pull lsj171/skopeo-image-push:latest
 
+# 可选：设置访问令牌（设置后所有 API/WS 请求必须携带，前端左下角可填）
 docker run -d --name skopeo-image-push --restart unless-stopped \
   -p 8088:8088 \
+  -e ADMIN_TOKEN=change-me \
   -v skopeo-image-push-uploads:/app/uploads \
   lsj171/skopeo-image-push:latest
 
@@ -85,6 +87,14 @@ docker run -d --name skopeo-image-push -p 8088:8088 skopeo-image-push:latest
 | `--registry REG` | 镜像仓库前缀 | (空) |
 | `--zot-user U` / `--zot-pass P` | zot 账号（k8s 模式） | admin / admin123 |
 
+## 安全与环境变量
+
+| 环境变量 | 说明 | 默认 |
+|------|------|------|
+| `ADMIN_TOKEN` | 访问令牌。设置后所有 API/WS 请求必须携带（请求头 `X-Admin-Token` 或 query 参数 `token`）；前端左下角「访问令牌」输入框填写后自动携带 | 空（不鉴权，仅限内网使用） |
+| `KEEP_UPLOADS` | `true` 时推送成功后不自动删除镜像包 | `false`（推送成功自动删除；失败保留以便重试） |
+| `SKOPEO_TIMEOUT` | 单条 skopeo 命令最长执行时间（Go duration 格式，如 `30m`、`2h`），超时自动终止 | `30m` |
+
 ## 目录结构
 
 ```
@@ -126,6 +136,7 @@ cd docker && docker compose logs -f
 
 - **为什么用 skopeo 而不是手写推送**：原项目（docker-tar-push-ui）手写了整套 OCI 推送逻辑，仅支持 docker-archive、串行无重试、不支持 OCI 格式。改用 skopeo 后，格式支持更全（docker-archive + OCI）、认证自动处理、性能更接近原生 docker push。
 - **上传流程**：浏览器上传 tar → 服务端存 `/app/uploads` → WebSocket 触发 → 容器内 `skopeo copy` → 推送到目标 Registry。
+- **可靠性**：所有 skopeo 执行带超时（`SKOPEO_TIMEOUT`，默认 30m）；`exit` 命令会真正终止正在运行的 skopeo 进程；推送成功后自动清理镜像包（`KEEP_UPLOADS=true` 可关闭）。
 
 ## License
 

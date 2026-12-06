@@ -26,6 +26,7 @@ DOCKERFILE="Dockerfile"
 K8S_DIR="k8s"
 ZOT_USER="${ZOT_USER:-admin}"
 ZOT_PASS="${ZOT_PASS:-admin123}"
+ADMIN_TOKEN="${ADMIN_TOKEN:-}"   # 可选：设置后所有 API/WS 请求必须携带该令牌
 
 # ------------------- 工具函数 -------------------
 log_info()  { echo -e "\033[32m[INFO]\033[0m $*"; }
@@ -48,6 +49,7 @@ usage() {
   --registry REG      镜像仓库前缀，如 registry.example.com/myproj
   --zot-user U        zot 默认用户名（k8s 模式，默认 admin）
   --zot-pass P        zot 默认密码（k8s 模式，默认 admin123）
+  --admin-token T     访问令牌（docker 模式，设置后 API/WS 需携带该令牌）
   -h, --help          显示此帮助
 
 示例:
@@ -70,6 +72,7 @@ while [[ $# -gt 0 ]]; do
     --registry) REGISTRY="$2"; shift 2 ;;
     --zot-user) ZOT_USER="$2"; shift 2 ;;
     --zot-pass) ZOT_PASS="$2"; shift 2 ;;
+    --admin-token) ADMIN_TOKEN="$2"; shift 2 ;;
     -h|--help)  usage ;;
     *)          POSITIONAL+=("$1"); shift ;;
   esac
@@ -107,11 +110,16 @@ deploy_docker() {
 
   # 运行容器（挂载 uploads 数据卷，服务端存储上传的 tar）
   docker volume create skopeo-image-push-uploads >/dev/null 2>&1 || true
+  EXTRA_ENV=()
+  if [[ -n "${ADMIN_TOKEN}" ]]; then
+    EXTRA_ENV+=(-e "ADMIN_TOKEN=${ADMIN_TOKEN}")
+  fi
   docker run -d \
     --name skopeo-image-push \
     --restart unless-stopped \
     -p "${PORT}:8088" \
     -v skopeo-image-push-uploads:/app/uploads \
+    ${EXTRA_ENV[@]+"${EXTRA_ENV[@]}"} \
     "${IMAGE_TAG}"
 
   log_info "========================================================"

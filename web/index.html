@@ -158,6 +158,36 @@
     .faq details { border: 1px solid #e5e7eb; border-radius: 10px; margin-bottom: 10px; background: #fff; }
     .faq summary { padding: 14px 18px; font-weight: 600; font-size: 14px; cursor: pointer; color: #111827; }
     .faq .ans { padding: 0 18px 16px; color: #6b7280; font-size: 13px; line-height: 1.7; }
+
+    /* 登录弹窗 */
+    .login-overlay { position: fixed; inset: 0; background: rgba(15,23,42,.55); backdrop-filter: blur(2px); display: flex; align-items: center; justify-content: center; z-index: 1000; }
+    .login-box { background: #fff; border-radius: 14px; padding: 26px 24px; width: 380px; max-width: 90vw; box-shadow: 0 20px 60px rgba(0,0,0,.28); }
+    .login-title { font-size: 18px; font-weight: 700; color: #111827; margin-bottom: 6px; }
+    .login-desc { font-size: 13px; color: #6b7280; line-height: 1.6; margin-bottom: 16px; }
+    .login-error { display: none; margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: #fef2f2; color: #b91c1c; font-size: 12px; line-height: 1.5; }
+    .login-actions { margin-top: 16px; display: flex; gap: 10px; }
+    /* 侧栏连接状态 */
+    .auth-pill { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; padding: 4px 10px; border-radius: 9999px; cursor: pointer; user-select: none; }
+    .auth-pill.ok { background: rgba(16,185,129,.16); color: #34d399; }
+    .auth-pill.no { background: rgba(245,158,11,.16); color: #fbbf24; }
+    .auth-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+    /* 页面内自定义弹窗（替代原生 alert/confirm/prompt：带右上角 X、无 "host says:" 标题） */
+    .modal-overlay { position: fixed; inset: 0; background: rgba(15,23,42,.5); display: flex; align-items: center; justify-content: center; z-index: 2000; }
+    .modal-box { background: #fff; border-radius: 12px; width: 400px; max-width: 90vw; box-shadow: 0 20px 50px rgba(0,0,0,.3); overflow: hidden; animation: modalIn .12s ease-out; }
+    @keyframes modalIn { from { opacity: 0; transform: translateY(-8px) scale(.98); } to { opacity: 1; transform: none; } }
+    .modal-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid #e5e7eb; }
+    .modal-title { font-size: 14px; font-weight: 600; color: #1e293b; }
+    .modal-x { border: none; background: none; font-size: 22px; line-height: 1; color: #94a3b8; cursor: pointer; padding: 0 2px; }
+    .modal-x:hover { color: #475569; }
+    .modal-body { padding: 16px; font-size: 13px; color: #334155; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+    .modal-input { margin: 0 16px 16px; width: calc(100% - 32px); padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; box-sizing: border-box; }
+    .modal-input:focus { outline: none; border-color: #4f46e5; box-shadow: 0 0 0 3px rgba(79,70,229,.15); }
+    .modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid #e5e7eb; }
+    .modal-choices { display: flex; flex-direction: column; gap: 8px; padding: 16px; }
+    .modal-choice { text-align: left; padding: 10px 14px; border: 1px solid #cbd5e1; border-radius: 8px; background: #f8fafc; font-size: 13px; color: #334155; cursor: pointer; transition: all .12s; }
+    .modal-choice:hover { background: #eef2ff; border-color: #4f46e5; color: #4f46e5; }
+    .modal-choice.primary { background: #4f46e5; color: #fff; border-color: #4f46e5; }
+    .modal-choice.primary:hover { background: #4338ca; }
   </style>
 </head>
 <body>
@@ -188,7 +218,7 @@
         </button>
         <button class="nav-item" data-page="records" onclick="switchPage('records', this)">
           <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
-          上传记录
+          文件管理
         </button>
         <button class="nav-item" data-page="help" onclick="switchPage('help', this)">
           <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
@@ -196,6 +226,11 @@
         </button>
       </nav>
       <div class="foot">
+        <div class="mb-2">
+          <span id="authStatus" class="auth-pill no" onclick="openLoginModal()">
+            <span class="auth-dot"></span><span id="authStatusText">未连接</span>
+          </span>
+        </div>
         <div>skopeo v1.25 · 服务端推送</div>
         <div class="mt-1">https://github.com/lsj-x/skopeo-image-push</div>
       </div>
@@ -247,7 +282,10 @@
               <div class="grid grid-cols-2 gap-3">
                 <div class="field col-span-2">
                   <label>镜像仓库地址</label>
-                  <input type="text" id="repo" class="input" placeholder="如 127.0.0.1:5000" value="https://registry.cn-hangzhou.aliyuncs.com">
+                  <div class="flex gap-2 items-center">
+                    <input type="text" id="repo" class="input flex-1" placeholder="如 127.0.0.1:5000" value="https://registry.cn-hangzhou.aliyuncs.com">
+                    <button type="button" id="testRepoBtn" class="btn btn-ghost" onclick="testRegistry()">测试连通</button>
+                  </div>
                 </div>
                 <div class="field">
                   <label>镜像前缀 / 项目组</label>
@@ -273,14 +311,22 @@
                 </div>
                 <div class="field">
                   <label>密码</label>
-                  <input type="password" id="password" class="input" placeholder="密码" value="Harbor12345">
+                  <div class="flex gap-2 items-center">
+                    <input type="password" id="password" class="input flex-1" placeholder="密码" value="Harbor12345">
+                    <button type="button" id="testAuthBtn" class="btn btn-ghost" onclick="testAuth()">测试登录</button>
+                  </div>
                 </div>
-                <div class="field">
-                  <label>跳过 SSL 验证</label>
-                  <label class="flex items-center gap-2" style="cursor:pointer; font-size:12px;">
-                    <input type="checkbox" id="skipSSLVerify" class="w-4 h-4 accent-indigo-600" />
-                    <span>跳过 TLS 验证</span>
-                  </label>
+                <div class="field col-span-2">
+                  <div class="flex items-center gap-6">
+                    <label class="flex items-center gap-2" style="cursor:pointer; font-size:12px;">
+                      <input type="checkbox" id="skipSSLVerify" class="w-4 h-4 accent-indigo-600" />
+                      <span>跳过 TLS 验证</span>
+                    </label>
+                    <label class="flex items-center gap-2" style="cursor:pointer; font-size:12px;">
+                      <input type="checkbox" id="deleteAfterUpload" class="w-4 h-4 accent-indigo-600" checked />
+                      <span>上传成功同时删除镜像文件</span>
+                    </label>
+                  </div>
                 </div>
               </div>
               <div class="flex gap-3 mt-2">
@@ -390,11 +436,11 @@
         </div>
       </section>
 
-      <!-- ========== 上传记录 ========== -->
+      <!-- ========== 文件管理 ========== -->
       <section id="page-records" class="page">
         <div class="flex items-center justify-between mb-2">
           <div>
-            <div class="page-title">上传记录</div>
+            <div class="page-title">文件管理</div>
             <div class="page-desc">服务端已上传的离线镜像包。</div>
           </div>
           <div class="flex gap-2">
@@ -446,7 +492,66 @@
     </main>
   </div>
 
+  <!-- ======================= 登录弹窗 ======================= -->
+  <div id="loginModal" class="login-overlay" style="display:none;">
+    <div class="login-box">
+      <div class="login-title">访问令牌</div>
+      <div class="login-desc">服务端启用了访问令牌（ADMIN_TOKEN）。请输入令牌以连接；若服务端未启用令牌，可留空直接连接。</div>
+      <input type="password" id="loginTokenInput" class="input" placeholder="输入访问令牌" onkeydown="if(event.key==='Enter')submitLogin()" />
+      <div id="loginError" class="login-error"></div>
+      <div class="login-actions">
+        <button class="btn btn-primary" style="flex:1;" onclick="submitLogin()">连接</button>
+      </div>
+    </div>
+  </div>
+
   <script>
+    // ======================= 访问令牌（对应服务端 ADMIN_TOKEN） =======================
+    let authed = false; // 是否已通过服务端鉴权
+    function authToken() { return (localStorage.getItem('adminToken') || '').trim(); }
+    function authHeaders() { const t = authToken(); return t ? { 'X-Admin-Token': t } : {}; }
+    function applyAuthToken() {
+      const t = authToken();
+      if (t) axios.defaults.headers.common['X-Admin-Token'] = t;
+      else delete axios.defaults.headers.common['X-Admin-Token'];
+    }
+    function updateAuthStatus() {
+      const pill = document.getElementById('authStatus');
+      const txt = document.getElementById('authStatusText');
+      if (!pill || !txt) return;
+      if (authed) { pill.className = 'auth-pill ok'; txt.textContent = '已连接'; }
+      else { pill.className = 'auth-pill no'; txt.textContent = '未连接 · 点击登录'; }
+    }
+    function openLoginModal(msg) {
+      const m = document.getElementById('loginModal');
+      const err = document.getElementById('loginError');
+      const inp = document.getElementById('loginTokenInput');
+      if (!m) return;
+      if (err) { if (msg) { err.textContent = msg; err.style.display = 'block'; } else { err.style.display = 'none'; } }
+      m.style.display = 'flex';
+      if (inp) { inp.value = authToken(); setTimeout(() => { inp.focus(); inp.select(); }, 30); }
+    }
+    function closeLoginModal() {
+      const m = document.getElementById('loginModal');
+      if (m) m.style.display = 'none';
+    }
+    function submitLogin() {
+      const inp = document.getElementById('loginTokenInput');
+      const t = (inp ? inp.value : '').trim();
+      if (t) localStorage.setItem('adminToken', t); else localStorage.removeItem('adminToken');
+      applyAuthToken();
+      if (typeof connectTerminal === 'function') connectTerminal(); // 用新令牌重连终端
+      closeLoginModal();
+      getData(); // 重新探测鉴权
+    }
+    function checkAuth(resp) {
+      if (resp && resp.status === 401) {
+        authed = false; updateAuthStatus();
+        openLoginModal('访问被拒绝：令牌缺失或错误，请输入正确的访问令牌');
+        throw new Error('unauthorized');
+      }
+    }
+
     // ======================= 导航切换 =======================
     function switchPage(page, el) {
       document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
@@ -456,28 +561,224 @@
       if (page === 'upload' && typeof resizeTerminal === 'function') setTimeout(resizeTerminal, 50);
     }
 
-    // 页面加载时自动填充表单
+    // 页面加载时自动填充表单 + 鉴权探测
     window.onload = function() {
       const map = { repo: 'repo', prefix: 'prefix', username: 'username', password: 'password', imageFile: 'imageFile' };
       Object.keys(map).forEach(k => {
         const v = localStorage.getItem(k);
         if (v && document.getElementById(map[k])) document.getElementById(map[k]).value = v;
       });
-      // skipSSLVerify 是 checkbox，用 checked 恢复
+      // skipSSLVerify / deleteAfterUpload 是 checkbox，用 checked 恢复
       const ssv = localStorage.getItem('skipSSLVerify');
       if (ssv !== null && document.getElementById('skipSSLVerify')) document.getElementById('skipSSLVerify').checked = (ssv === 'true');
-      getData();
+      const dau = localStorage.getItem('deleteAfterUpload');
+      if (dau !== null && document.getElementById('deleteAfterUpload')) document.getElementById('deleteAfterUpload').checked = (dau === 'true');
+      // 注入已存令牌到 axios 默认请求头
+      applyAuthToken();
+      // 401 统一弹登录框（不再用阻塞 alert）
+      axios.interceptors.response.use(r => r, err => {
+        if (err.response && err.response.status === 401) {
+          authed = false; updateAuthStatus();
+          openLoginModal('访问被拒绝：令牌缺失或错误，请输入正确的访问令牌');
+        }
+        return Promise.reject(err);
+      });
+      connectTerminal(); // 建立终端连接（带已存令牌）
+      updateAuthStatus();
+      getData(); // 探测鉴权状态
       resizeTerminal();
     };
+
+    // ===== 页面内自定义弹窗（替代原生 alert/confirm/prompt）=====
+    // 返回 Promise：alert→undefined；confirm→true/false；prompt→输入串或 null（取消/X/Esc）
+    function showModal(opts) {
+      const { title = '提示', message = '', type = 'alert', defaultValue = '', okText = '确定', cancelText = '取消' } = opts || {};
+      return new Promise((resolve) => {
+        const overlay = document.createElement('div');
+        overlay.className = 'modal-overlay';
+        const box = document.createElement('div');
+        box.className = 'modal-box';
+        const head = document.createElement('div');
+        head.className = 'modal-head';
+        const titleEl = document.createElement('span');
+        titleEl.className = 'modal-title';
+        titleEl.textContent = title;
+        const xBtn = document.createElement('button');
+        xBtn.className = 'modal-x';
+        xBtn.type = 'button';
+        xBtn.setAttribute('aria-label', '关闭');
+        xBtn.textContent = '×';
+        head.appendChild(titleEl);
+        head.appendChild(xBtn);
+        const body = document.createElement('div');
+        body.className = 'modal-body';
+        body.textContent = message;
+        box.appendChild(head);
+        box.appendChild(body);
+        let input = null;
+        if (type === 'prompt') {
+          input = document.createElement('input');
+          input.type = 'text';
+          input.className = 'modal-input';
+          input.value = defaultValue;
+          box.appendChild(input);
+        }
+        const foot = document.createElement('div');
+        foot.className = 'modal-foot';
+        const cancelBtn = document.createElement('button');
+        cancelBtn.className = 'btn btn-ghost';
+        cancelBtn.type = 'button';
+        cancelBtn.textContent = cancelText;
+        const okBtn = document.createElement('button');
+        okBtn.className = 'btn btn-primary';
+        okBtn.type = 'button';
+        okBtn.textContent = okText;
+        foot.appendChild(cancelBtn);
+        foot.appendChild(okBtn);
+        box.appendChild(foot);
+        overlay.appendChild(box);
+        document.body.appendChild(overlay);
+        if (input) { input.focus(); input.select(); }
+        let done = false;
+        function finish(val) {
+          if (done) return;
+          done = true;
+          document.removeEventListener('keydown', onKey);
+          overlay.remove();
+          resolve(val);
+        }
+        function onKey(e) {
+          if (e.key === 'Escape') finish(type === 'prompt' ? null : (type === 'confirm' ? false : undefined));
+          else if (e.key === 'Enter' && type === 'prompt') finish(input.value);
+        }
+        okBtn.onclick = () => finish(type === 'prompt' ? input.value : true);
+        cancelBtn.onclick = () => finish(type === 'prompt' ? null : false);
+        xBtn.onclick = () => finish(type === 'prompt' ? null : (type === 'confirm' ? false : undefined));
+        document.addEventListener('keydown', onKey);
+      });
+    }
+    function showAlert(message) { return showModal({ title: '提示', message, type: 'alert' }); }
+    function showConfirm(message) { return showModal({ title: '确认', message, type: 'confirm' }); }
+    function showPrompt(message, defaultValue) { return showModal({ title: '输入', message, type: 'prompt', defaultValue: defaultValue || '' }); }
+    // 选项选择弹窗：一列按钮，点哪个返回哪个 value（X/Esc 默认取最后一项，通常是"取消"）
+    function showChoice(opts) {
+      const { title = '请选择', message = '', options = [] } = opts || {};
+      return new Promise((resolve) => {
+        const overlay = document.createElement('div');
+        overlay.className = 'modal-overlay';
+        const box = document.createElement('div');
+        box.className = 'modal-box';
+        const head = document.createElement('div');
+        head.className = 'modal-head';
+        const titleEl = document.createElement('span');
+        titleEl.className = 'modal-title';
+        titleEl.textContent = title;
+        const xBtn = document.createElement('button');
+        xBtn.className = 'modal-x';
+        xBtn.type = 'button';
+        xBtn.setAttribute('aria-label', '关闭');
+        xBtn.textContent = '×';
+        head.appendChild(titleEl);
+        head.appendChild(xBtn);
+        const body = document.createElement('div');
+        body.className = 'modal-body';
+        body.textContent = message;
+        box.appendChild(head);
+        box.appendChild(body);
+        const list = document.createElement('div');
+        list.className = 'modal-choices';
+        options.forEach(opt => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'modal-choice' + (opt.primary ? ' primary' : '');
+          btn.textContent = opt.label;
+          btn.onclick = () => finish(opt.value);
+          list.appendChild(btn);
+        });
+        box.appendChild(list);
+        overlay.appendChild(box);
+        document.body.appendChild(overlay);
+        let done = false;
+        const fallback = options.length ? options[options.length - 1].value : null;
+        function finish(val) {
+          if (done) return;
+          done = true;
+          document.removeEventListener('keydown', onKey);
+          overlay.remove();
+          resolve(val);
+        }
+        function onKey(e) { if (e.key === 'Escape') finish(fallback); }
+        xBtn.onclick = () => finish(fallback);
+        document.addEventListener('keydown', onKey);
+      });
+    }
 
     // 保存设置到 localStorage
     function saveSettings() {
       ['repo','prefix','username','password','imageFile'].forEach(id => {
         localStorage.setItem(id, document.getElementById(id).value);
       });
-      // skipSSLVerify checkbox 存布尔值字符串
+      // skipSSLVerify / deleteAfterUpload checkbox 存布尔值字符串
       localStorage.setItem('skipSSLVerify', document.getElementById('skipSSLVerify').checked ? 'true' : 'false');
-      alert('设置已保存！');
+      localStorage.setItem('deleteAfterUpload', document.getElementById('deleteAfterUpload').checked ? 'true' : 'false');
+      showAlert('设置已保存！');
+    }
+
+    // ===== 仓库连通性 / 登录测试（日志统一输出到推送日志终端）=====
+    const cCyan = '\x1b[36m', cGreen = '\x1b[32m', cRed = '\x1b[31m', cReset = '\x1b[0m';
+    function writeTermLine(text) {
+      if (!term) return;
+      term.write(text + '\r\n', () => term.scrollToBottom());
+    }
+    function writeTestResult(data) {
+      (data.logs || []).forEach(l => writeTermLine('  ' + l));
+      if (data.ok) writeTermLine(cGreen + '  ✔ 测试通过' + cReset);
+      else writeTermLine(cRed + '  ✘ 测试未通过' + cReset);
+    }
+    async function testRegistry() {
+      const registry = document.getElementById('repo').value.trim();
+      const skipSSL = document.getElementById('skipSSLVerify').checked;
+      if (!registry) { showAlert('请先填写镜像仓库地址'); return; }
+      const btn = document.getElementById('testRepoBtn');
+      btn.disabled = true;
+      writeTermLine(cCyan + '[测试连通] ' + registry + cReset);
+      try {
+        const resp = await fetch('/api/registry-test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeaders() },
+          body: JSON.stringify({ registry, skipSSL })
+        });
+        const data = await resp.json();
+        writeTestResult(data);
+      } catch (e) {
+        writeTermLine(cRed + '  测试失败: ' + (e.message || e) + cReset);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+    async function testAuth() {
+      const registry = document.getElementById('repo').value.trim();
+      const username = document.getElementById('username').value.trim();
+      const password = document.getElementById('password').value;
+      const skipSSL = document.getElementById('skipSSLVerify').checked;
+      if (!registry) { showAlert('请先填写镜像仓库地址'); return; }
+      if (!username) { showAlert('请先填写账号'); return; }
+      const btn = document.getElementById('testAuthBtn');
+      btn.disabled = true;
+      writeTermLine(cCyan + '[测试登录] ' + registry + ' (' + username + ')' + cReset);
+      try {
+        const resp = await fetch('/api/registry-auth-test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeaders() },
+          body: JSON.stringify({ registry, username, password, skipSSL })
+        });
+        const data = await resp.json();
+        writeTestResult(data);
+      } catch (e) {
+        writeTermLine(cRed + '  测试失败: ' + (e.message || e) + cReset);
+      } finally {
+        btn.disabled = false;
+      }
     }
 
     const term = new Terminal({
@@ -516,7 +817,7 @@
       { question: "镜像前缀、镜像仓库、命名空间、项目组是什么概念?", answer: "- 这些都是同一个东西，不同平台名称不同，可理解为镜像存放的父级单位\n- 类似 OSS 存储需要提前创建 bucket；镜像仓库也需要指定一个提前创建好的项目名\n- 例：10.113.66.245/library/traefik/whoami:v1.10 中，library 就是项目/镜像前缀，需提前创建" },
       { question: "x509 certificate signed by unknown authority 如何解决", answer: "选择跳过 SSL 验证即可" },
       { question: "如何使用该工具？", answer: "1. 先上传镜像包\n2. 填写镜像仓库地址、账号、密码等配置（可保存，方便下次使用）\n3. 点击「上传镜像包」按钮，等待上传成功，结果通过终端查看" },
-      { question: "上传后的镜像如何查看？", answer: "上传成功后，可在上传记录表格中查看镜像包名字和镜像文件目录" },
+      { question: "上传后的镜像如何查看？", answer: "上传成功后，可在文件管理表格中查看镜像包名字和镜像文件目录" },
       { question: "终端目前能提供什么功能", answer: "查看日志为主，也可以手动敲命令（如 image-push）上传镜像，更多功能后续开放" },
       { question: "文件里面带有空格或者特殊字符解析失败怎么办", answer: "重命名，去除空格和特殊字符" }
     ];
@@ -541,15 +842,31 @@
     renderFAQs();
     term.open(document.querySelector('#terminal'));
 
+    // 首帧渲染后再 fit 一次：onload 时行可能还没渲染出来，行高只能估算（偏小→rows 偏多→底部被裁）；
+    // 等真正渲染出行后实测行高再 resize，保证最后一行落在可视区内
+    let hasFitted = false;
+    term.onRender(() => {
+      if (hasFitted) return;
+      hasFitted = true;
+      resizeTerminal();
+    });
+
     // 动态计算终端列数/行数（精确匹配容器宽高，避免右侧/底部露出黑底）
     function resizeTerminal() {
       const el = document.getElementById('terminal');
-      const width = el.getBoundingClientRect().width;
-      const height = el.getBoundingClientRect().height;
-      // 按 fontSize 13px + lineHeight 1.4 估算实际字符尺寸
-      const fontSize = 13, lineHeight = 1.4;
-      const charW = Math.ceil(fontSize * 0.60);  // 等宽字字符宽≈字号*0.6
-      const rowH = Math.ceil(fontSize * lineHeight);
+      const cs = getComputedStyle(el);
+      // 容器宽高：优先用 CSS 计算值（getBoundingClientRect 在部分时机返回 0，会把 rows 算成最小值）
+      let width = parseFloat(cs.width);
+      let height = parseFloat(cs.height);
+      if (!width || isNaN(width)) width = el.getBoundingClientRect().width;
+      if (!height || isNaN(height)) height = el.getBoundingClientRect().height;
+      if (!width || !height) return; // 尚未布局，跳过
+      // 实测行高：从已渲染行取 lineHeight（比按 fontSize 估算准——估算 19px，实际 21px，
+      // 估算偏小会让 rows 偏多，底部行被容器 overflow 裁掉，即"最后一条日志显示不出来"）
+      const rowsEl = el.querySelector('.xterm-rows');
+      let rowH = (rowsEl && rowsEl.children[0]) ? parseFloat(getComputedStyle(rowsEl.children[0]).lineHeight) : NaN;
+      if (!rowH || isNaN(rowH)) rowH = Math.ceil(13 * 1.4);
+      const charW = Math.ceil(13 * 0.60);  // 等宽字字符宽≈字号*0.6
       const cols = Math.max(20, Math.floor(width / charW));
       const rows = Math.max(10, Math.floor(height / rowH));
       term.resize(cols, rows);
@@ -564,7 +881,7 @@
         lines.push(buf.getLine(i) ? buf.getLine(i).translateToString(true) : '');
       }
       const text = lines.join('\n');
-      if (!text.trim()) { alert('终端为空，没有日志可下载'); return; }
+      if (!text.trim()) { showAlert('终端为空，没有日志可下载'); return; }
       const ts = new Date().toISOString().replace(/[:.]/g, '-');
       const blob = new Blob([text], { type: 'text/plain' });
       const url = URL.createObjectURL(blob);
@@ -585,37 +902,55 @@
 
     window.addEventListener('resize', resizeTerminal);
 
-    const socket = new WebSocket(`ws://${window.location.host}/webterminal`);
+    const wsBase = `ws://${window.location.host}/webterminal`;
+    let socket = null;
     const commandInput = document.getElementById("commandInput");
     const imageFileSelect = document.getElementById('imageFile');
     const sendButton = document.getElementById("sendButton");
 
-    socket.onmessage = (event) => {
-      const data = event.data.replace(/\r?\n/g, '\r\n');
-      const coloredData = data.replace(/\[(INFO|DEBUG|ERROR)\]/g, (match) => {
-        let colorCode;
-        switch (match) {
-          case '[INFO]': colorCode = '32'; break;
-          case '[DEBUG]': colorCode = '34'; break;
-          case '[ERROR]': alert("执行失败" + data); colorCode = '31'; break;
-          default: colorCode = '0';
-        }
-        return `\x1b[${colorCode}m${match}\x1b[0m`;
-      });
-      term.write(coloredData);
-      term.scrollToBottom(); // 新日志自动滚到底部，保证最后一条可见
-    };
+    // 建立/重建终端 WebSocket 连接（带当前令牌）
+    function connectTerminal() {
+      if (socket) { try { socket.onclose = null; socket.onerror = null; socket.close(); } catch (e) {} }
+      const t = authToken();
+      socket = new WebSocket(t ? wsBase + '?token=' + encodeURIComponent(t) : wsBase);
+      socket.onmessage = (event) => {
+        const data = event.data.replace(/\r?\n/g, '\r\n');
+        const coloredData = data.replace(/\[(INFO|DEBUG|ERROR)\]/g, (match) => {
+          let colorCode;
+          switch (match) {
+            case '[INFO]': colorCode = '32'; break;
+            case '[DEBUG]': colorCode = '34'; break;
+            case '[ERROR]': colorCode = '31'; break;
+            default: colorCode = '0';
+          }
+          return `\x1b[${colorCode}m${match}\x1b[0m`;
+        });
+        // write 是异步的（数据先入缓冲区、下一帧才渲染）；用回调确保数据真正写入缓冲区后再滚动，
+        // 否则 scrollToBottom 算早了，最后一行会被裁掉显示不出来
+        term.write(coloredData, () => term.scrollToBottom());
+      };
+    }
 
     sendButton.addEventListener("click", sendCommand);
     commandInput.addEventListener("keypress", function(event) {
       if (event.key === "Enter") sendCommand();
     });
 
+    // 终端回显前对命令中的密码字段脱敏（image-push 第 8 个参数，0 基 parts[7]）
+    function redactCommandForDisplay(command) {
+      const parts = command.split(/\s+/);
+      if (parts.length >= 9 && parts[0] === "image-push") {
+        parts[7] = "***";
+        return parts.join(" ");
+      }
+      return command;
+    }
+
     function sendCommand() {
       const command = commandInput.value.trim();
       if (command) {
-        socket.send(command);
-        term.write(`\x1b[32m> ${command}\x1b[0m\r\n`);
+        socket.send(command); // 真实命令（含密码）发给服务端
+        term.write(`\x1b[32m> ${redactCommandForDisplay(command)}\x1b[0m\r\n`); // 终端回显脱敏
         term.scrollToBottom(); // 回显命令后滚到底部
         commandInput.value = "";
       }
@@ -739,7 +1074,7 @@
           document.getElementById('dropZoneText').textContent = '上传失败：' + (err && err.message ? err.message : err);
           document.getElementById('uploadButton').style.display = '';
           document.getElementById('uploadButton').textContent = '重试上传';
-          alert('上传失败，请重试！');
+          showAlert('上传失败，请重试！');
         });
       }
     }
@@ -768,25 +1103,24 @@
     async function checkSameNameConflict(filename) {
       let exists = false;
       try {
-        const resp = await fetch('/files');
+        const resp = await fetch('/files', { headers: authHeaders() });
         const data = await resp.json();
         // /files 直接返回数组 [{name,address,size,mtime}]（不是 {files:[...]}）
         const files = Array.isArray(data) ? data : (data.files || []);
         exists = files.some(f => f.name === filename);
       } catch (e) { return null; } // 查询失败不阻断，直接传
       if (!exists) return null; // 无冲突，直接传
-      // 有同名，弹三选一（用 confirm 风格：覆盖=OK, 改名=Cancel 不行，用 prompt 三选一）
-      const msg = `upload 目录已存在同名文件「${filename}」。
-请输入：
-  1 = 覆盖（删除旧文件，传新的）
-  2 = 改名（自动加后缀 ${await generateUniqueName(filename)}）
-  0 = 取消上传`;
-      const choice = window.prompt(msg, '2');
-      if (choice === null) return 'cancel'; // 取消按钮/关闭
-      const c = choice.trim();
-      if (c === '1') return 'overwrite';
-      if (c === '2') return 'rename';
-      return 'cancel'; // 其他输入默认取消
+      // 有同名，弹三选一（点选：覆盖 / 改名 / 取消）
+      const newName = await generateUniqueName(filename);
+      return await showChoice({
+        title: '同名文件',
+        message: `upload 目录已存在同名文件「${filename}」，请选择：`,
+        options: [
+          { label: '覆盖（删除旧文件，传新的）', value: 'overwrite' },
+          { label: `改名（自动加后缀 ${newName}）`, value: 'rename', primary: true },
+          { label: '取消上传', value: 'cancel' }
+        ]
+      });
     }
 
     // 生成不冲突的新文件名：nginx.tar → nginx-2.tar（递增直到不冲突）
@@ -796,7 +1130,7 @@
       const ext = dot > 0 ? filename.slice(dot) : '';
       let exists = new Set();
       try {
-        const resp = await fetch('/files');
+        const resp = await fetch('/files', { headers: authHeaders() });
         const data = await resp.json();
         const files = Array.isArray(data) ? data : (data.files || []);
         exists = new Set(files.map(f => f.name));
@@ -814,17 +1148,17 @@
 
       // 同名检测：upload 目录已有同名文件时，三选一（覆盖/改名/取消）
       const action = await checkSameNameConflict(file.name);
-      if (!action) return; // 用户取消
+      if (action === 'cancel') return; // 用户取消（无冲突时 action 为 null，继续上传）
       // 决定上传文件名 + 覆盖时清理旧文件
       let uploadFile = file; // 后续分片逻辑用 uploadFile（覆盖=file，改名=新名 File）
       if (action === 'rename') {
-        const newName = generateUniqueName(file.name);
+        const newName = await generateUniqueName(file.name);
         uploadFile = new File([file], newName, { type: file.type });
       } else if (action === 'overwrite') {
         // 覆盖：删旧文件 + 清 .parts 残留
         try {
-          await fetch(`/files?name=${encodeURIComponent(file.name)}`, { method: 'DELETE' });
-          await fetch(`/upload/parts-clean?filename=${encodeURIComponent(file.name)}`, { method: 'DELETE' });
+          await fetch(`/files?name=${encodeURIComponent(file.name)}`, { method: 'DELETE', headers: authHeaders() });
+          await fetch(`/upload/parts-clean?filename=${encodeURIComponent(file.name)}`, { method: 'DELETE', headers: authHeaders() });
         } catch (e) {}
       }
 
@@ -840,7 +1174,8 @@
 
       try {
         // query resume info
-        const resumeResp = await fetch(`/upload/resume?filename=${encodeURIComponent(uploadFile.name)}`);
+        const resumeResp = await fetch(`/upload/resume?filename=${encodeURIComponent(uploadFile.name)}`, { headers: authHeaders() });
+        checkAuth(resumeResp);
         const resumeData = await resumeResp.json();
         const uploadedSet = new Set((resumeData && resumeData.uploaded) ? resumeData.uploaded : []);
         // compute already uploaded bytes (approx; last chunk may be smaller)
@@ -866,7 +1201,7 @@
         document.getElementById('dropZoneText').textContent = '上传失败：' + (err && err.message ? err.message : err);
         document.getElementById('uploadButton').style.display = '';
         document.getElementById('uploadButton').textContent = '重试上传';
-        alert('上传失败，请重试！');
+        showAlert('上传失败，请重试！');
       }
     }
 
@@ -875,6 +1210,8 @@
         const xhr = new XMLHttpRequest();
         uploadState.xhr = xhr;
         xhr.open('POST', '/upload/chunk');
+        const t = authToken();
+        if (t) xhr.setRequestHeader('X-Admin-Token', t);
         xhr.upload.onprogress = function(e) {
           if (e.lengthComputable && onProgress) onProgress(e.loaded);
         };
@@ -904,11 +1241,11 @@
         if (uploadState.uploadedSet && uploadState.uploadedSet.has(i)) continue;
 
         const start = i * CHUNK_SIZE;
-        const end = Math.min(uploadFile.size, start + CHUNK_SIZE);
-        const blob = uploadFile.slice(start, end);
+        const end = Math.min(file.size, start + CHUNK_SIZE);
+        const blob = file.slice(start, end);
         const formData = new FormData();
-        formData.append('file', blob, uploadFile.name + '.part');
-        formData.append('filename', uploadFile.name);
+        formData.append('file', blob, file.name + '.part');
+        formData.append('filename', file.name);
         formData.append('index', String(i));
         formData.append('total', String(totalChunks));
 
@@ -940,9 +1277,10 @@
       setUploadUI('正在合并分片...');
       const completeResp = await fetch('/upload/complete', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({ filename: file.name, total: totalChunks })
       });
+      checkAuth(completeResp);
       const completeData = await completeResp.json();
       if (!completeResp.ok || !completeData.ok) {
         throw new Error((completeData && completeData.error) ? completeData.error : '合并失败');
@@ -968,7 +1306,6 @@
       document.getElementById('cancelUploadBtn').style.display = 'none';
       document.getElementById('uploadFile').value = '';
       getData();
-      alert('上传成功！');
     }
 
     function uploadImage() {
@@ -980,8 +1317,9 @@
       const password = document.getElementById('password').value;
       const imageFile = document.getElementById('imageFile').value;
       const skipSSLVerify = document.getElementById('skipSSLVerify').checked ? 'true' : 'false';
-      if (!imageFile) { alert("请选择一个离线镜像包"); return; }
-      commandInput.value = `image-push ${imageFile} ${repo} ${prefix} ${image} ${tag} ${username} ${password} ${skipSSLVerify}`;
+      const deleteAfterUpload = document.getElementById('deleteAfterUpload').checked ? 'true' : 'false';
+      if (!imageFile) { showAlert("请选择一个离线镜像包"); return; }
+      commandInput.value = `image-push ${imageFile} ${repo} ${prefix} ${image} ${tag} ${username} ${password} ${skipSSLVerify} ${deleteAfterUpload}`;
       sendCommand();
     }
 
@@ -1050,12 +1388,12 @@
         })
         .catch(mgrErr);
     }
-    function mgrDelete() {
+    async function mgrDelete() {
       const b = mgrGetBase();
       if (!b.registry || !b.image) { mgrOut('请填写仓库地址和镜像名'); return; }
-      const tag = prompt('输入要删除的 tag（留空=最新）：');
+      const tag = await showPrompt('输入要删除的 tag（留空=最新）：');
       if (tag === null) return;
-      if (!confirm('确认删除 ' + b.registry + '/' + b.image + ':' + (tag || 'latest') + ' ？此操作不可恢复！')) return;
+      if (!await showConfirm('确认删除 ' + b.registry + '/' + b.image + ':' + (tag || 'latest') + ' ？此操作不可恢复！')) return;
       mgrOut('正在删除...');
       axios.post('/api/delete', { registry: b.registry, image: b.image, tag: tag, user: b.user, pass: b.pass, tls: b.tls })
         .then(res => { mgrOut('✅ ' + res.data.message); mgrListTags(); })
@@ -1110,27 +1448,27 @@
       return n.toFixed(n < 10 && i > 0 ? 1 : 0) + ' ' + units[i];
     }
 
-    function deleteFile() {
-      if (!confirm('确认清空所有文件？此操作不可恢复。')) return;
-      axios.delete('/files').then(response => {
+    async function deleteFile() {
+      if (!await showConfirm('确认清空所有文件？此操作不可恢复。')) return;
+      axios.delete('/files?all=true').then(response => {
         getData();
-        alert('已清空所有文件！');
+        showAlert('已清空所有文件！');
       }).catch(error => {
-        alert('清空失败，请重试！');
+        showAlert('清空失败，请重试！');
       });
     }
 
-    function deleteOne(name) {
-      if (!confirm('确认删除镜像包「' + name + '」？此操作不可恢复。')) return;
+    async function deleteOne(name) {
+      if (!await showConfirm('确认删除镜像包「' + name + '」？此操作不可恢复。')) return;
       axios.delete('/files?name=' + encodeURIComponent(name)).then(() => {
         getData();
-      }).catch(() => alert('删除失败，请重试！'));
+      }).catch(() => showAlert('删除失败，请重试！'));
     }
 
-    function batchDelete() {
+    async function batchDelete() {
       const checked = [...document.querySelectorAll('#recordTable tbody input[data-name]')];
-      if (checked.length === 0) { alert('请先勾选要删除的镜像包'); return; }
-      if (!confirm('确认删除选中的 ' + checked.length + ' 个文件？此操作不可恢复。')) return;
+      if (checked.length === 0) { showAlert('请先勾选要删除的镜像包'); return; }
+      if (!await showConfirm('确认删除选中的 ' + checked.length + ' 个文件？此操作不可恢复。')) return;
       let pending = checked.length;
       checked.forEach(cb => {
         axios.delete('/files?name=' + encodeURIComponent(cb.dataset.name)).then(() => {
@@ -1222,10 +1560,15 @@
       currentPage = 1;
       axios.get('/files')
         .then(response => {
+          authed = true; updateAuthStatus();
           pageData = response.data || [];
           renderPage();
         })
-        .catch(error => alert('获取数据失败，请重试！'));
+        .catch(error => {
+          if (error.response && error.response.status === 401) {
+            authed = false; updateAuthStatus(); // 登录框已由拦截器弹出
+          }
+        });
     }
 
     // 拖拽上传
