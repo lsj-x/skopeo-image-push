@@ -417,7 +417,7 @@ func handleCommand(s *melody.Session, command string) error {
 			s.Write([]byte("  skopeo copy docker-archive:" + tarFile + " -> " + dest + "\n"))
 			s.Write([]byte(fmt.Sprintf("  目标镜像: %s/%s/%s:%s | TLS 校验: %s | 认证: %s****\n", registry, prefix, image, tag, tlsVerify, username)))
 			s.Write([]byte(cBlue + "[推送中] skopeo 正在复制镜像层..." + cReset + "\n"))
-			if err := executeDockerTarPush(s, append([]string{"skopeo"}, skopeoArgs...)); err != nil {
+			if err := executeDockerTarPush(s, append([]string{"skopeo"}, skopeoArgs...), password); err != nil {
 				// 失败：打印错误 + 诊断提示（红色高亮）
 				s.Write([]byte("\n" + cRed + "[失败] 推送失败: " + cReset + err.Error() + "\n"))
 				s.Write([]byte(diagnosePushError(err.Error(), tlsVerify, registry)))
@@ -468,7 +468,7 @@ func listFiles(dir string) []byte {
 	return []byte(fileList)
 }
 
-func executeDockerTarPush(s *melody.Session, runArgs []string) error {
+func executeDockerTarPush(s *melody.Session, runArgs []string, redact string) error {
 	//TODO 解决这里卡死的问题
 	// 分割命令和参数
 	// runArgs := []string{"skopeo-image-push"} // 通过 skopeo copy 上传
@@ -514,7 +514,7 @@ func executeDockerTarPush(s *melody.Session, runArgs []string) error {
 		for {
 			n, err := stdout.Read(buf)
 			if n > 0 {
-				s.Write(buf[:n])
+				s.Write(redactString(string(buf[:n]), redact))
 			}
 			if err != nil {
 				break
@@ -531,8 +531,9 @@ func executeDockerTarPush(s *melody.Session, runArgs []string) error {
 		for {
 			n, err := stderr.Read(buf)
 			if n > 0 {
-				s.Write(buf[:n])
-				stderrBuf.Write(buf[:n])
+				redacted := redactString(string(buf[:n]), redact)
+				s.Write(redacted)
+				stderrBuf.Write(redacted)
 			}
 			if err != nil {
 				break
@@ -553,6 +554,14 @@ func executeDockerTarPush(s *melody.Session, runArgs []string) error {
 		return fmt.Errorf("command execution failed: %s | stderr: %s", waitErr, stderrStr)
 	}
 	return nil
+}
+
+// redactString 将输出中的敏感字符串替换为 ***（脱敏密码等）
+func redactString(s, secret string) []byte {
+	if secret == "" {
+		return []byte(s)
+	}
+	return []byte(strings.ReplaceAll(s, secret, "***"))
 }
 
 // diagnosePushError 根据 skopeo 报错信息给出排查方向（失败日志增强）

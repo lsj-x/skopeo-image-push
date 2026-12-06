@@ -521,13 +521,18 @@
     renderFAQs();
     term.open(document.querySelector('#terminal'));
 
-    // 动态计算终端列数
+    // 动态计算终端列数/行数（精确匹配容器宽高，避免右侧/底部露出黑底）
     function resizeTerminal() {
       const el = document.getElementById('terminal');
       const width = el.getBoundingClientRect().width;
-      const charWidth = 9;
-      const cols = Math.max(20, Math.floor(width / charWidth) - 5);
-      term.resize(cols, 24);
+      const height = el.getBoundingClientRect().height;
+      // 按 fontSize 13px + lineHeight 1.4 估算实际字符尺寸
+      const fontSize = 13, lineHeight = 1.4;
+      const charW = Math.ceil(fontSize * 0.60);  // 等宽字字符宽≈字号*0.6
+      const rowH = Math.ceil(fontSize * lineHeight);
+      const cols = Math.max(20, Math.floor(width / charW));
+      const rows = Math.max(10, Math.floor(height / rowH));
+      term.resize(cols, rows);
     }
     window.addEventListener('resize', resizeTerminal);
 
