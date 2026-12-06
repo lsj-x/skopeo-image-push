@@ -603,6 +603,7 @@
         return `\x1b[${colorCode}m${match}\x1b[0m`;
       });
       term.write(coloredData);
+      term.scrollToBottom(); // 新日志自动滚到底部，保证最后一条可见
     };
 
     sendButton.addEventListener("click", sendCommand);
@@ -615,6 +616,7 @@
       if (command) {
         socket.send(command);
         term.write(`\x1b[32m> ${command}\x1b[0m\r\n`);
+        term.scrollToBottom(); // 回显命令后滚到底部
         commandInput.value = "";
       }
     }
