@@ -22,3 +22,5 @@ vendor/
 /.idea
 docker-tar-push-ui.zip
 .vscode/codeLensDiffCodeTempFileDir/untitled
+skopeo-image-push-bin
+main
