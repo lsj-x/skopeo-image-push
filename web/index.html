@@ -252,7 +252,7 @@
                 离线镜像包
               </div>
               <div id="dropZone" class="dropzone" onclick="document.getElementById('uploadFile').click()">
-                <input type="file" name="uploadFile" id="uploadFile" class="hidden" onchange="handleFileSelect(event)">
+                <input type="file" name="uploadFile" id="uploadFile" class="hidden" multiple onchange="handleFileSelect(event)">
                 <div class="dz-ico">
                   <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="#4f46e5" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.2"/>
@@ -1073,10 +1073,12 @@
       if (uploadState.timer) { clearInterval(uploadState.timer); uploadState.timer = null; }
     }
 
-    function uploadFile() {
+    async function uploadFile() {
       const fileInput = document.getElementById('uploadFile');
-      if (!fileInput.files[0]) { document.getElementById('uploadFile').click(); return; }
-      uploadSelectedFile();
+      const files = Array.from(fileInput.files || []);
+      if (files.length === 0) { document.getElementById('uploadFile').click(); return; }
+      // 批量上传：有多个文件时逐个上传
+      await uploadFilesSequentially(files);
     }
 
     function togglePauseUpload() {
@@ -1210,15 +1212,15 @@
       throw new Error('无法生成可用文件名');
     }
 
-    async function uploadSelectedFile() {
+    async function uploadSelectedFile(file) {
       const fileInput = document.getElementById('uploadFile');
-      const file = fileInput.files[0];
-      if (!file) return;
+      const f = file || fileInput.files[0];
+      if (!f) return;
       if (uploadState.active) return;
 
       let chosen;
       try {
-        chosen = await chooseUploadName(file);
+        chosen = await chooseUploadName(f);
       } catch (err) {
         showAlert('上传初始化失败：' + (err && err.message ? err.message : err));
         return;
@@ -1239,7 +1241,7 @@
           checkAuth(rr);
           if (!rr.ok) throw new Error('HTTP ' + rr.status);
           const rd = await rr.json();
-          if (rd.size !== file.size) {
+          if (rd.size !== f.size) {
             showAlert('服务端存在同名未完成上传，但文件大小不一致，请重新选择「放弃并重新上传」');
             return;
           }
@@ -1253,10 +1255,10 @@
       }
 
       uploadState = {
-        active: true, paused: false, cancelled: false, file,
+        active: true, paused: false, cancelled: false, file: f,
         name: uploadName, chunkSize, totalChunks, missingSet: new Set(missing),
         xhr: null, startedAt: Date.now(), elapsedMs: 0, lastTickAt: Date.now(),
-        uploadedBytes: 0, totalBytes: file.size, windowBytes: 0, windowStart: Date.now(),
+        uploadedBytes: 0, totalBytes: f.size, windowBytes: 0, windowStart: Date.now(),
         speedBps: 0, timer: null
       };
 
@@ -1264,7 +1266,7 @@
       let already = 0;
       for (let i = 0; i < totalChunks; i++) {
         if (!uploadState.missingSet.has(i)) {
-          already += Math.min(chunkSize, file.size - i * chunkSize);
+          already += Math.min(chunkSize, f.size - i * chunkSize);
         }
       }
       uploadState.uploadedBytes = already;
@@ -1714,15 +1716,22 @@
       });
     });
 
-    function handleFileSelect(event) {
+    async function handleFileSelect(event) {
       const fileInput = event.target;
       const dropZoneText = document.getElementById('dropZoneText');
-      if (fileInput.files.length > 0) {
-        const fileName = fileInput.files[0].name;
-        dropZoneText.textContent = `已选择文件: ${fileName}`;
-        document.getElementById('uploadButton').textContent = '开始上传';
-        // 自动开始上传
-        uploadSelectedFile();
+      const files = Array.from(fileInput.files || []);
+      if (files.length === 0) return;
+      dropZoneText.textContent = files.length === 1 ? `已选择文件: ${files[0].name}` : `已选择文件: ${files.length} 个`;
+      document.getElementById('uploadButton').textContent = '开始上传';
+      // 批量上传：逐个走已有 v2 上传链路（init→chunk→complete），前一个结束后再下一个
+      await uploadFilesSequentially(files);
+    }
+
+    // 批量上传：按顺序逐个上传（同一时刻只跑一个文件，避免状态机互相干扰）
+    async function uploadFilesSequentially(files) {
+      for (const f of files) {
+        if (uploadState.active) break;
+        await uploadSelectedFile(f);
       }
     }
   </script>
