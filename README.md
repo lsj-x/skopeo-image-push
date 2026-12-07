@@ -109,7 +109,7 @@ docker run -d --name skopeo-image-push -p 8088:8088 skopeo-image-push:latest
 |------|------|------|
 | `ADMIN_TOKEN` | 访问令牌。设置后所有 API/WS 请求必须携带（请求头 `X-Admin-Token` 或 query 参数 `token`）；前端左下角「访问令牌」输入框填写后自动携带 | 空（不鉴权，仅限内网使用） |
 | `KEEP_UPLOADS` | `true` 时推送成功后不自动删除镜像包 | `false`（推送成功自动删除；失败保留以便重试） |
-| `SKOPEO_TIMEOUT` | 单条 skopeo 命令最长执行时间（Go duration 格式，如 `30m`、`2h`），超时自动终止 | `30m` |
+| `SKOPEO_TIMEOUT` | 单条 skopeo 命令最长执行时间（Go duration 格式，如 `30m`、`2h`），超时自动终止 | `1h` |
 | `UPLOAD_DIR` | 镜像包与上传状态目录 | `./uploads` |
 | `UPLOAD_CHUNK_SIZE` | 上传分片大小（支持 `32MB` / `8M` / 字节数），由服务端在 init 时下发 | `32MB` |
 | `UPLOAD_GC_HOURS` | 未完成上传的闲置清理阈值（小时），每小时扫描一轮 | `24` |
@@ -196,7 +196,7 @@ cd docker && docker compose logs -f
 - **为什么用 skopeo 而不是手写推送**：原项目（docker-tar-push-ui）手写了整套 OCI 推送逻辑，仅支持 docker-archive、串行无重试、不支持 OCI 格式。改用 skopeo 后，格式支持更全（docker-archive + OCI）、认证自动处理、性能更接近原生 docker push。
 - **上传流程**：浏览器按 `init → chunk → complete` 分片上传 tar（服务端预分配文件 + offset 写，磁盘峰值 1× 文件大小）→ 后台校验整文件 sha256 → WebSocket 触发 → 容器内 `skopeo copy` → 推送到目标 Registry。
 - **可续传**：分片位图与上传状态落在 `<UPLOAD_DIR>/.meta/`，服务端重启后仍可 `resume` 续传；闲置超过 `UPLOAD_GC_HOURS` 的上传会被自动清理。
-- **可靠性**：所有 skopeo 执行带超时（`SKOPEO_TIMEOUT`，默认 30m）；`exit` 命令会真正终止正在运行的 skopeo 进程；推送成功后自动清理镜像包（`KEEP_UPLOADS=true` 可关闭）。
+- **可靠性**：所有 skopeo 执行带超时（`SKOPEO_TIMEOUT`，默认 `1h`）；`exit` 命令会真正终止正在运行的 skopeo 进程；推送成功后自动清理镜像包（`KEEP_UPLOADS=true` 可关闭）。
 
 ## License
 

@@ -33,7 +33,7 @@ var (
 	// keepUploads 为 true 时推送成功后不自动删除镜像包（默认自动删除，失败时保留以便重试）
 	keepUploads = os.Getenv("KEEP_UPLOADS") == "true"
 	// skopeoTimeout 单条 skopeo 命令的最长执行时间，防止 skopeo 卡死导致 handler 永久挂起
-	skopeoTimeout = envDuration("SKOPEO_TIMEOUT", 30*time.Minute)
+	skopeoTimeout = envDuration("SKOPEO_TIMEOUT", 1*time.Hour)
 )
 
 func envDuration(key string, def time.Duration) time.Duration {
@@ -131,7 +131,7 @@ func Server(port string) {
 
 // ======================= 对标 skopeo 的 REST API =======================
 // 统一的 skopeo 执行帮助：返回 stdout 字符串（含 stderr 合并到 error）
-// 带超时保护（SKOPEO_TIMEOUT，默认 30m），防止 skopeo 卡死导致 HTTP handler 永久挂起
+// 带超时保护（SKOPEO_TIMEOUT，默认 1h），防止 skopeo 卡死导致 HTTP handler 永久挂起
 func runSkopeo(args []string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), skopeoTimeout)
 	defer cancel()
