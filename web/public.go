@@ -7,14 +7,10 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
-	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,8 +25,7 @@ import (
 var staticFiles embed.FS
 
 var (
-	uploadDir = "./uploads" // 工作路径
-	mu        sync.Mutex
+	mu sync.Mutex
 
 	// adminToken 访问令牌：设置后所有 API/WS 请求必须携带
 	// （请求头 X-Admin-Token 或 query 参数 token），留空则不鉴权（仅限内网使用）
@@ -89,24 +84,17 @@ var upgrader = websocket.Upgrader{
 func Server(port string) {
 	r := gin.Default()
 	log.SetLogLevel(log.Level(log.LevelInfo))
-	// 首页接口
-	r.GET("/", func(c *gin.Context) {
-		c.Redirect(http.StatusMovedPermanently, "/static")
+	// 静态文件目录（BASE_PATH 支持反代前缀，如 /skopeo）
+	r.GET(serverBasePath+"/", func(c *gin.Context) {
+		c.Redirect(http.StatusMovedPermanently, serverBasePath+"/static")
 	})
-	// 静态文件目录
-	// r.StaticFS("/files", http.FS(staticFiles))
-	r.StaticFS("/static", http.FS(staticFiles))
+	r.StaticFS(serverBasePath+"/static", http.FS(staticFiles))
 
 	// 所有 API / WebSocket 路由统一走访问令牌校验（ADMIN_TOKEN 未设置时放行）
-	api := r.Group("", authMiddleware())
+	api := r.Group(serverBasePath, authMiddleware())
 	{
-		api.POST("/upload", uploadHandler)
-		api.POST("/upload/chunk", uploadChunkHandler)
-		api.GET("/upload/resume", uploadResumeHandler)
-		api.POST("/upload/complete", uploadCompleteHandler)
-		api.DELETE("/upload/parts-clean", uploadPartsCleanHandler)
-		api.GET("/files", getImagesHandler)
-		api.DELETE("/files", deleteImagesHandler)
+		// 上传 v2（init/chunk/resume/complete/cancel）+ 镜像记录
+		registerUploadRoutes(api)
 
 		// --- 对标 skopeo 的 REST API（镜像管理） ---
 		api.GET("/api/tags", apiListTags)    // skopeo list-tags
@@ -137,267 +125,8 @@ func Server(port string) {
 			m.HandleRequest(c.Writer, c.Request) // 访问 /webterminal 时将转交给melody处理
 		})
 	}
+	startGCLoop()
 	r.Run(":" + port)
-}
-
-func uploadHandler(c *gin.Context) {
-	imageFile, err := c.FormFile("file")
-	if err != nil {
-		log.Errorf("获取镜像包失败: %v", err)
-		c.JSON(http.StatusBadRequest, gin.H{"error": "获取镜像包失败"})
-		return
-	}
-	log.Infof("离线镜像包: %s\n", imageFile.Filename)
-	if err := os.MkdirAll(uploadDir, 0o755); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "创建上传目录失败"})
-		return
-	}
-	c.SaveUploadedFile(imageFile, path.Join(uploadDir, imageFile.Filename))
-	c.JSON(http.StatusOK, gin.H{"message": "文件上传成功" + imageFile.Filename})
-}
-
-func sanitizeUploadFilename(name string) (string, error) {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return "", fmt.Errorf("empty filename")
-	}
-	clean := filepath.Base(filepath.Clean(name))
-	if clean == "." || clean == ".." || clean == "" || strings.ContainsAny(clean, `/\`) {
-		return "", fmt.Errorf("invalid filename")
-	}
-	return clean, nil
-}
-
-func partsDirFor(filename string) string {
-	return filepath.Join(uploadDir, ".parts", filename)
-}
-
-func uploadChunkHandler(c *gin.Context) {
-	filename, err := sanitizeUploadFilename(c.PostForm("filename"))
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "非法文件名"})
-		return
-	}
-	indexStr := c.PostForm("index")
-	totalStr := c.PostForm("total")
-	index, err := strconv.Atoi(indexStr)
-	if err != nil || index < 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "非法 index"})
-		return
-	}
-	total, err := strconv.Atoi(totalStr)
-	if err != nil || total <= 0 || index >= total {
-		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "非法 total/index"})
-		return
-	}
-	file, err := c.FormFile("file")
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "获取分片失败"})
-		return
-	}
-	dir := partsDirFor(filename)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": "创建分片目录失败"})
-		return
-	}
-	dst := filepath.Join(dir, strconv.Itoa(index))
-	if err := c.SaveUploadedFile(file, dst); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": "保存分片失败"})
-		return
-	}
-	info, _ := os.Stat(dst)
-	size := int64(0)
-	if info != nil {
-		size = info.Size()
-	}
-	c.JSON(http.StatusOK, gin.H{"ok": true, "index": index, "size": size})
-}
-
-func uploadResumeHandler(c *gin.Context) {
-	filename, err := sanitizeUploadFilename(c.Query("filename"))
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "非法文件名"})
-		return
-	}
-	dir := partsDirFor(filename)
-	uploaded := []int{}
-	var totalSize int64
-	entries, err := os.ReadDir(dir)
-	if err == nil {
-		for _, e := range entries {
-			if e.IsDir() {
-				continue
-			}
-			idx, err := strconv.Atoi(e.Name())
-			if err != nil || idx < 0 {
-				continue
-			}
-			uploaded = append(uploaded, idx)
-			if info, ierr := e.Info(); ierr == nil {
-				totalSize += info.Size()
-			}
-		}
-	}
-	sort.Ints(uploaded)
-	c.JSON(http.StatusOK, gin.H{"ok": true, "uploaded": uploaded, "size": totalSize})
-}
-
-type completeReq struct {
-	Filename string `json:"filename"`
-	Total    int    `json:"total"`
-}
-
-func uploadCompleteHandler(c *gin.Context) {
-	var req completeReq
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "请求参数错误"})
-		return
-	}
-	filename, err := sanitizeUploadFilename(req.Filename)
-	if err != nil || req.Total <= 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "非法参数"})
-		return
-	}
-	dir := partsDirFor(filename)
-	// verify all chunks exist
-	for i := 0; i < req.Total; i++ {
-		p := filepath.Join(dir, strconv.Itoa(i))
-		if _, err := os.Stat(p); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": fmt.Sprintf("缺少分片 %d", i)})
-			return
-		}
-	}
-	if err := os.MkdirAll(uploadDir, 0o755); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": "创建上传目录失败"})
-		return
-	}
-	finalPath := filepath.Join(uploadDir, filename)
-	tmpPath := finalPath + ".assembling"
-	out, err := os.Create(tmpPath)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": "创建目标文件失败"})
-		return
-	}
-	var written int64
-	for i := 0; i < req.Total; i++ {
-		p := filepath.Join(dir, strconv.Itoa(i))
-		in, err := os.Open(p)
-		if err != nil {
-			out.Close()
-			os.Remove(tmpPath)
-			c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": fmt.Sprintf("读取分片 %d 失败", i)})
-			return
-		}
-		n, err := io.Copy(out, in)
-		in.Close()
-		if err != nil {
-			out.Close()
-			os.Remove(tmpPath)
-			c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": fmt.Sprintf("拼接分片 %d 失败", i)})
-			return
-		}
-		written += n
-	}
-	if err := out.Close(); err != nil {
-		os.Remove(tmpPath)
-		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": "写入目标文件失败"})
-		return
-	}
-	if err := os.Rename(tmpPath, finalPath); err != nil {
-		os.Remove(tmpPath)
-		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": "落盘失败"})
-		return
-	}
-	os.RemoveAll(dir)
-	c.JSON(http.StatusOK, gin.H{"ok": true, "size": written, "filename": filename})
-}
-
-// uploadPartsCleanHandler 清理未完成的分片残留（覆盖同名前调用）
-// DELETE /upload/parts-clean?filename=xxx
-func uploadPartsCleanHandler(c *gin.Context) {
-	filename, err := sanitizeUploadFilename(c.Query("filename"))
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "非法文件名"})
-		return
-	}
-	dir := partsDirFor(filename)
-	if err := os.RemoveAll(dir); err != nil {
-		c.JSON(http.StatusOK, gin.H{"ok": true, "cleaned": false}) // 不存在也不算失败
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"ok": true, "cleaned": true, "filename": filename})
-}
-
-func getImagesHandler(c *gin.Context) {
-	type fileRecord struct {
-		Name    string `json:"name"`
-		Address string `json:"address"`
-		Size    int64  `json:"size"`
-		MTime   string `json:"mtime"`
-	}
-	var records []fileRecord
-	files, err := os.ReadDir(uploadDir)
-	if err == nil {
-		for _, file := range files {
-			if !file.IsDir() {
-				info, ierr := file.Info()
-				size := int64(0)
-				mtime := ""
-				if ierr == nil {
-					size = info.Size()
-					mtime = info.ModTime().Format("2006-01-02 15:04:05")
-				}
-				records = append(records, fileRecord{
-					Name:    file.Name(),
-					Address: path.Join(uploadDir, file.Name()),
-					Size:    size,
-					MTime:   mtime,
-				})
-			}
-		}
-	}
-	if records == nil {
-		records = []fileRecord{}
-	}
-	c.JSON(http.StatusOK, records)
-}
-
-func deleteImagesHandler(c *gin.Context) {
-	// 带 name 参数删单个文件，不带 name 则删全部
-	name := c.Query("name")
-	dirPath := uploadDir
-	if name != "" {
-		// 防目录遍历：只取 basename，拼接后校验确实在 uploadDir 内
-		clean := filepath.Clean(name)
-		if clean == "." || clean == ".." || strings.Contains(clean, "/") || strings.Contains(clean, "\\") || strings.HasPrefix(clean, "..") {
-			c.String(http.StatusBadRequest, "invalid file name")
-			return
-		}
-		full := filepath.Join(dirPath, clean)
-		info, err := os.Stat(full)
-		if err != nil || info.IsDir() {
-			c.String(http.StatusNotFound, "file not found: " + name)
-			return
-		}
-		if err := os.Remove(full); err != nil {
-			c.String(http.StatusInternalServerError, "delete failed: "+err.Error())
-			return
-		}
-		c.String(http.StatusOK, "deleted: " + name)
-		return
-	}
-	// 删除目录及其内容（全部）：必须显式带 all=true，防止误删整个上传目录
-	if c.Query("all") != "true" {
-		c.String(http.StatusBadRequest, "deleting all files requires ?all=true")
-		return
-	}
-	err := os.RemoveAll(dirPath)
-	if err != nil {
-		c.String(http.StatusInternalServerError, "Failed to delete files: %v", err)
-		return
-	}
-	// 返回成功响应
-	c.String(http.StatusOK, "All files deleted successfully")
 }
 
 // ======================= 对标 skopeo 的 REST API =======================
@@ -851,6 +580,16 @@ func handleCommand(s *melody.Session, command string) error {
 			return s.Write([]byte("请参考：image-push 镜像包 仓库地址 前缀 镜像名 tag 账号 密码 skipSSL [deleteAfter]\n"))
 		}
 		tarFile := parts[1]
+		// v2 闸门：只允许推送已完成校验（status=ready）的镜像包，防止把半成品推出去
+		archiveName := filepath.Base(tarFile)
+		rec, recErr := readImageRecord(archiveName)
+		if recErr != nil || rec.Status != imageStatusReady {
+			status := "不存在"
+			if rec != nil {
+				status = rec.Status
+			}
+			return s.Write([]byte("[失败] 镜像包未完成校验（不存在或 status=" + status + "），拒绝推送\n"))
+		}
 		registry := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(parts[2], "https://"), "http://"), "/")
 		prefix := parts[3]
 		image := parts[4]
@@ -924,6 +663,7 @@ func handleCommand(s *melody.Session, command string) error {
 				// 推送成功后自动清理镜像包（由 deleteAfter 勾选控制；KEEP_UPLOADS=true 可全局关闭）；失败时保留，方便重试
 				if deleteAfter && !keepUploads {
 					if rmErr := os.Remove(tarFile); rmErr == nil {
+						removeImageRecord(archiveName)
 						s.Write([]byte("[清理] 已自动删除镜像包: " + tarFile + "\n"))
 					} else {
 						s.Write([]byte("[清理] 自动删除镜像包失败: " + rmErr.Error() + "\n"))
@@ -967,6 +707,9 @@ func listFiles(dir string) []byte {
 
 	var fileList string
 	for _, file := range files {
+		if file.IsDir() || strings.HasPrefix(file.Name(), ".") {
+			continue
+		}
 		// 获取文件的绝对路径
 		filePath := filepath.Join(dir, file.Name())
 		fileList += filePath + "\n"

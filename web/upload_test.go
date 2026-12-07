@@ -1,0 +1,555 @@
+package web
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+)
+
+const testChunkSize = 1024
+
+func TestMain(m *testing.M) {
+	gin.SetMode(gin.TestMode)
+	os.Exit(m.Run())
+}
+
+// newTestRouter 为每个测试准备独立上传目录，避免相互串扰。
+func newTestRouter(t *testing.T) *gin.Engine {
+	t.Helper()
+	uploadDir = t.TempDir()
+	uploadChunkSize = testChunkSize
+	uploadGCHours = 24
+
+	r := gin.New()
+	registerUploadRoutes(r.Group(""))
+	return r
+}
+
+func hashHex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func doInit(t *testing.T, r http.Handler, name string, size int64, sha string, overwrite bool) *httptest.ResponseRecorder {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{
+		"filename":  name,
+		"size":      size,
+		"sha256":    sha,
+		"overwrite": overwrite,
+	})
+	req := httptest.NewRequest(http.MethodPost, "/upload/init", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	return w
+}
+
+func doChunk(t *testing.T, r http.Handler, name string, index int, data []byte, sha string) *httptest.ResponseRecorder {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	_ = mw.WriteField("filename", name)
+	_ = mw.WriteField("index", strconv.Itoa(index))
+	_ = mw.WriteField("sha256", sha)
+	fw, err := mw.CreateFormFile("file", name+".part")
+	if err != nil {
+		t.Fatalf("create form file: %v", err)
+	}
+	if _, err := fw.Write(data); err != nil {
+		t.Fatalf("write form file: %v", err)
+	}
+	_ = mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/upload/chunk", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	return w
+}
+
+func chunkOf(content []byte, index int) []byte {
+	start := index * testChunkSize
+	end := start + testChunkSize
+	if start > len(content) {
+		start = len(content)
+	}
+	if end > len(content) {
+		end = len(content)
+	}
+	return content[start:end]
+}
+
+func doComplete(t *testing.T, r http.Handler, name string) *httptest.ResponseRecorder {
+	t.Helper()
+	body, _ := json.Marshal(map[string]string{"filename": name})
+	req := httptest.NewRequest(http.MethodPost, "/upload/complete", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	return w
+}
+
+func doResume(t *testing.T, r http.Handler, name string) (int, map[string]any) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/upload/resume?filename="+name, nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	var out map[string]any
+	_ = json.Unmarshal(w.Body.Bytes(), &out)
+	return w.Code, out
+}
+
+func doCancel(t *testing.T, r http.Handler, name string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodDelete, "/upload/cancel?filename="+name, nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	return w
+}
+
+func waitRecord(t *testing.T, name string, timeout time.Duration) *imageRecord {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		rec, err := readImageRecord(name)
+		if err == nil && rec.Status != imageStatusCompleting {
+			return rec
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("等待镜像记录 %s 变为终态超时", name)
+	return nil
+}
+
+func mustInit(t *testing.T, r http.Handler, name string, size int64) {
+	t.Helper()
+	w := doInit(t, r, name, size, "", false)
+	if w.Code != http.StatusOK {
+		t.Fatalf("init %s 失败: %d %s", name, w.Code, w.Body.String())
+	}
+}
+
+func mustChunk(t *testing.T, r http.Handler, name string, index int, data []byte) {
+	t.Helper()
+	w := doChunk(t, r, name, index, data, hashHex(data))
+	if w.Code != http.StatusOK {
+		t.Fatalf("chunk %s[%d] 失败: %d %s", name, index, w.Code, w.Body.String())
+	}
+}
+
+// 1. 乱序传 3 片 → 文件内容/位图/missing 正确
+func TestUploadOutOfOrder(t *testing.T) {
+	r := newTestRouter(t)
+	content := bytes.Repeat([]byte("abcdefgh"), 300) // 2400 字节 → 3 片（1024/1024/352）
+	name := "out-of-order.tar"
+
+	mustInit(t, r, name, int64(len(content)))
+
+	// 乱序：2 → 0 → 1
+	mustChunk(t, r, name, 2, chunkOf(content, 2))
+	mustChunk(t, r, name, 0, chunkOf(content, 0))
+
+	code, res := doResume(t, r, name)
+	if code != http.StatusOK {
+		t.Fatalf("resume 失败: %d", code)
+	}
+	missing, _ := res["missing"].([]any)
+	if len(missing) != 1 || int(missing[0].(float64)) != 1 {
+		t.Fatalf("resume missing 应为 [1]，实际 %v", res["missing"])
+	}
+	if int(res["chunkSize"].(float64)) != testChunkSize {
+		t.Fatalf("resume chunkSize 错误: %v", res["chunkSize"])
+	}
+
+	mustChunk(t, r, name, 1, chunkOf(content, 1))
+
+	code, res = doResume(t, r, name)
+	if code != http.StatusOK {
+		t.Fatalf("resume 失败: %d", code)
+	}
+	if missing, _ := res["missing"].([]any); len(missing) != 0 {
+		t.Fatalf("分片传齐后 missing 应为空，实际 %v", res["missing"])
+	}
+
+	if w := doComplete(t, r, name); w.Code != http.StatusOK {
+		t.Fatalf("complete 失败: %d %s", w.Code, w.Body.String())
+	}
+	rec := waitRecord(t, name, 5*time.Second)
+	if rec.Status != imageStatusReady {
+		t.Fatalf("记录状态应为 ready，实际 %s", rec.Status)
+	}
+	if rec.Sha256 != hashHex(content) {
+		t.Fatalf("sha256 不符: %s != %s", rec.Sha256, hashHex(content))
+	}
+
+	got, err := os.ReadFile(finalFilePath(name))
+	if err != nil {
+		t.Fatalf("读取最终文件失败: %v", err)
+	}
+	if !bytes.Equal(got, content) {
+		t.Fatalf("最终文件内容与原始数据不一致（len %d vs %d）", len(got), len(content))
+	}
+	if _, err := os.Stat(metaJSONPath(name)); !os.IsNotExist(err) {
+		t.Fatalf("校验完成后 .meta 状态应被清理")
+	}
+}
+
+// 2. 分片 hash 不符 → 400 且不标记；重传成功
+func TestChunkHashMismatch(t *testing.T) {
+	r := newTestRouter(t)
+	content := []byte("hello world, this is a chunk")
+	name := "hash.tar"
+	mustInit(t, r, name, int64(len(content)))
+
+	data := content
+	w := doChunk(t, r, name, 0, data, hashHex([]byte("wrong")))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("hash 不符应 400，实际 %d", w.Code)
+	}
+	code, res := doResume(t, r, name)
+	if code != http.StatusOK {
+		t.Fatalf("resume 失败: %d", code)
+	}
+	if missing, _ := res["missing"].([]any); len(missing) != 1 || int(missing[0].(float64)) != 0 {
+		t.Fatalf("hash 不符不应标记已写，missing=%v", res["missing"])
+	}
+
+	mustChunk(t, r, name, 0, data)
+	if w := doComplete(t, r, name); w.Code != http.StatusOK {
+		t.Fatalf("重传后 complete 失败: %d %s", w.Code, w.Body.String())
+	}
+	rec := waitRecord(t, name, 5*time.Second)
+	if rec.Status != imageStatusReady {
+		t.Fatalf("状态应为 ready，实际 %s", rec.Status)
+	}
+}
+
+// 3. 分片字节数不符（多/少）→ 400
+func TestChunkSizeMismatch(t *testing.T) {
+	r := newTestRouter(t)
+	content := bytes.Repeat([]byte("x"), 1500) // 2 片：1024 + 476
+	name := "size.tar"
+	mustInit(t, r, name, int64(len(content)))
+
+	// 少传
+	if w := doChunk(t, r, name, 0, content[:500], hashHex(content[:500])); w.Code != http.StatusBadRequest {
+		t.Fatalf("少传应 400，实际 %d", w.Code)
+	}
+	// 多传
+	big := bytes.Repeat([]byte("y"), testChunkSize+10)
+	if w := doChunk(t, r, name, 0, big, hashHex(big)); w.Code != http.StatusBadRequest {
+		t.Fatalf("多传应 400，实际 %d", w.Code)
+	}
+	// 正常仍可传
+	mustChunk(t, r, name, 0, chunkOf(content, 0))
+}
+
+// 4. complete 不齐 → 400 带 missing；齐后 → completing→ready
+func TestCompleteMissingChunks(t *testing.T) {
+	r := newTestRouter(t)
+	content := bytes.Repeat([]byte("z"), 2500)
+	name := "missing.tar"
+	mustInit(t, r, name, int64(len(content)))
+	mustChunk(t, r, name, 0, chunkOf(content, 0))
+
+	w := doComplete(t, r, name)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("分片不齐应 400，实际 %d %s", w.Code, w.Body.String())
+	}
+	var body struct {
+		Missing []int `json:"missing"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &body)
+	if len(body.Missing) != 2 || body.Missing[0] != 1 || body.Missing[1] != 2 {
+		t.Fatalf("missing 应为 [1 2]，实际 %v", body.Missing)
+	}
+
+	mustChunk(t, r, name, 1, chunkOf(content, 1))
+	mustChunk(t, r, name, 2, chunkOf(content, 2))
+	if w := doComplete(t, r, name); w.Code != http.StatusOK {
+		t.Fatalf("complete 失败: %d %s", w.Code, w.Body.String())
+	}
+	rec := waitRecord(t, name, 5*time.Second)
+	if rec.Status != imageStatusReady || rec.Sha256 != hashHex(content) {
+		t.Fatalf("最终记录错误: %+v", rec)
+	}
+}
+
+// 5. 双 complete → 409；chunk 到已 cancel 的上传 → 404
+func TestDoubleCompleteAndCancel(t *testing.T) {
+	r := newTestRouter(t)
+	content := []byte("double complete")
+	name := "double.tar"
+	mustInit(t, r, name, int64(len(content)))
+	mustChunk(t, r, name, 0, content)
+
+	if w := doComplete(t, r, name); w.Code != http.StatusOK {
+		t.Fatalf("首次 complete 应 200，实际 %d", w.Code)
+	}
+	if w := doComplete(t, r, name); w.Code != http.StatusConflict {
+		t.Fatalf("重复 complete 应 409，实际 %d %s", w.Code, w.Body.String())
+	}
+	waitRecord(t, name, 5*time.Second)
+
+	// cancel 后 chunk → 404
+	name2 := "cancel.tar"
+	mustInit(t, r, name2, 10)
+	if w := doCancel(t, r, name2); w.Code != http.StatusOK {
+		t.Fatalf("cancel 应 200，实际 %d", w.Code)
+	}
+	if w := doChunk(t, r, name2, 0, make([]byte, 10), hashHex(make([]byte, 10))); w.Code != http.StatusNotFound {
+		t.Fatalf("cancel 后 chunk 应 404，实际 %d", w.Code)
+	}
+	if _, err := os.Stat(finalFilePath(name2)); !os.IsNotExist(err) {
+		t.Fatalf("cancel 后预分配文件应被删除")
+	}
+}
+
+// 6. init 冲突：成品 exists / 上传中 in_progress / overwrite 清旧建新
+func TestInitConflict(t *testing.T) {
+	r := newTestRouter(t)
+
+	// 上传中
+	name := "conflict.tar"
+	mustInit(t, r, name, 10)
+	if w := doInit(t, r, name, 10, "", false); w.Code != http.StatusConflict {
+		t.Fatalf("上传中再 init 应 409，实际 %d", w.Code)
+	}
+	var body map[string]any
+	_ = json.Unmarshal(doInit(t, r, name, 10, "", false).Body.Bytes(), &body)
+	if body["conflict"] != "in_progress" {
+		t.Fatalf("conflict 应为 in_progress，实际 %v", body["conflict"])
+	}
+
+	// 成品
+	content := []byte("finished")
+	name2 := "done.tar"
+	mustInit(t, r, name2, int64(len(content)))
+	mustChunk(t, r, name2, 0, content)
+	if w := doComplete(t, r, name2); w.Code != http.StatusOK {
+		t.Fatalf("complete 失败: %d", w.Code)
+	}
+	waitRecord(t, name2, 5*time.Second)
+	_ = json.Unmarshal(doInit(t, r, name2, int64(len(content)), "", false).Body.Bytes(), &body)
+	if body["conflict"] != "exists" {
+		t.Fatalf("成品再 init conflict 应为 exists，实际 %v", body["conflict"])
+	}
+
+	// overwrite 清旧建新
+	if w := doInit(t, r, name2, 99, "", true); w.Code != http.StatusOK {
+		t.Fatalf("overwrite init 应 200，实际 %d %s", w.Code, w.Body.String())
+	}
+	if _, err := os.Stat(imageRecordPath(name2)); !os.IsNotExist(err) {
+		t.Fatalf("overwrite 应删除旧镜像记录")
+	}
+	st, err := readUploadState(name2)
+	if err != nil || st.Size != 99 {
+		t.Fatalf("overwrite 后状态应为新上传，err=%v", err)
+	}
+}
+
+// 7. 客户端整文件 sha256 不符 → status failed，文件保留
+func TestClientShaMismatch(t *testing.T) {
+	r := newTestRouter(t)
+	content := []byte("real content")
+	name := "badsha.tar"
+	wrong := hashHex([]byte("something else"))
+	w := doInit(t, r, name, int64(len(content)), wrong, false)
+	if w.Code != http.StatusOK {
+		t.Fatalf("init 失败: %d %s", w.Code, w.Body.String())
+	}
+	mustChunk(t, r, name, 0, content)
+	if w := doComplete(t, r, name); w.Code != http.StatusOK {
+		t.Fatalf("complete 失败: %d", w.Code)
+	}
+	rec := waitRecord(t, name, 5*time.Second)
+	if rec.Status != imageStatusFailed {
+		t.Fatalf("状态应为 failed，实际 %s", rec.Status)
+	}
+	if _, err := os.Stat(finalFilePath(name)); err != nil {
+		t.Fatalf("校验失败时文件应保留: %v", err)
+	}
+}
+
+// 8. GC：超时的未完成上传被清；未超时不动
+func TestGC(t *testing.T) {
+	r := newTestRouter(t)
+	mustInit(t, r, "old.tar", 10)
+	mustInit(t, r, "fresh.tar", 10)
+
+	// 伪造 old.tar 两小时没活动（GC 阈值 1 小时）
+	old, err := readUploadState("old.tar")
+	if err != nil {
+		t.Fatalf("读取状态失败: %v", err)
+	}
+	old.LastActivity = time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339)
+	if err := writeJSONFile(metaJSONPath("old.tar"), old); err != nil {
+		t.Fatalf("改写状态失败: %v", err)
+	}
+
+	removed := gcOnce(time.Hour, time.Now())
+	if removed != 1 {
+		t.Fatalf("应清理 1 个闲置上传，实际 %d", removed)
+	}
+	if _, err := os.Stat(finalFilePath("old.tar")); !os.IsNotExist(err) {
+		t.Fatalf("旧上传文件应被清理")
+	}
+	if _, err := os.Stat(metaJSONPath("old.tar")); !os.IsNotExist(err) {
+		t.Fatalf("旧上传状态应被清理")
+	}
+	if _, err := os.Stat(metaJSONPath("fresh.tar")); err != nil {
+		t.Fatalf("未超时上传不应被清理: %v", err)
+	}
+}
+
+// 9. 并发：多个不同文件同时 init/chunk/complete 互不串扰
+func TestConcurrentUploads(t *testing.T) {
+	r := newTestRouter(t)
+	type job struct {
+		name    string
+		content []byte
+	}
+	jobs := make([]job, 6)
+	for i := range jobs {
+		content := bytes.Repeat([]byte(fmt.Sprintf("%d", i)), 3000+i*100)
+		jobs[i] = job{name: fmt.Sprintf("concurrent-%d.tar", i), content: content}
+	}
+
+	errs := make(chan error, len(jobs)*4)
+	for _, j := range jobs {
+		j := j
+		go func() {
+			w := doInit(t, r, j.name, int64(len(j.content)), "", false)
+			if w.Code != http.StatusOK {
+				errs <- fmt.Errorf("init %s: %d", j.name, w.Code)
+				return
+			}
+			for idx := 0; idx*testChunkSize < len(j.content); idx++ {
+				w := doChunk(t, r, j.name, idx, chunkOf(j.content, idx), hashHex(chunkOf(j.content, idx)))
+				if w.Code != http.StatusOK {
+					errs <- fmt.Errorf("chunk %s[%d]: %d %s", j.name, idx, w.Code, w.Body.String())
+					return
+				}
+			}
+			if w := doComplete(t, r, j.name); w.Code != http.StatusOK {
+				errs <- fmt.Errorf("complete %s: %d %s", j.name, w.Code, w.Body.String())
+				return
+			}
+			rec := waitRecordNoFatal(j.name, 5*time.Second)
+			if rec == nil {
+				errs <- fmt.Errorf("等待 %s 超时", j.name)
+				return
+			}
+			if rec.Status != imageStatusReady || rec.Sha256 != hashHex(j.content) {
+				errs <- fmt.Errorf("记录错误 %s: %+v", j.name, rec)
+				return
+			}
+			errs <- nil
+		}()
+	}
+
+	deadline := time.After(20 * time.Second)
+	for i := 0; i < len(jobs); i++ {
+		select {
+		case err := <-errs:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-deadline:
+			t.Fatal("并发上传超时")
+		}
+	}
+}
+
+func waitRecordNoFatal(name string, timeout time.Duration) *imageRecord {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		rec, err := readImageRecord(name)
+		if err == nil && rec.Status != imageStatusCompleting {
+			return rec
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return nil
+}
+
+// 10. GET/DELETE /images
+func TestImagesHandlers(t *testing.T) {
+	r := newTestRouter(t)
+	content := []byte("images handler")
+	name := "images.tar"
+	mustInit(t, r, name, int64(len(content)))
+	mustChunk(t, r, name, 0, content)
+	if w := doComplete(t, r, name); w.Code != http.StatusOK {
+		t.Fatalf("complete 失败: %d", w.Code)
+	}
+	waitRecord(t, name, 5*time.Second)
+
+	req := httptest.NewRequest(http.MethodGet, "/images", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /images 应 200，实际 %d", w.Code)
+	}
+	var list []imageRecord
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatalf("解析列表失败: %v", err)
+	}
+	if len(list) != 1 || list[0].Name != name || list[0].Status != imageStatusReady {
+		t.Fatalf("列表内容错误: %+v", list)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/images?name="+name, nil)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /images?name= 应 200，实际 %d", w.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodDelete, "/images?name="+name, nil)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("DELETE /images 应 200，实际 %d", w.Code)
+	}
+	if _, err := os.Stat(finalFilePath(name)); !os.IsNotExist(err) {
+		t.Fatalf("删除记录后文件应被删除")
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/images", nil)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if got := w.Body.String(); got != "[]" {
+		t.Fatalf("清空后应返回空数组，实际 %s", got)
+	}
+}
+
+// 11. BASE_PATH 规整
+func TestNormalizeBasePath(t *testing.T) {
+	cases := map[string]string{
+		"":            "",
+		"/":           "",
+		"skopeo":      "/skopeo",
+		"/skopeo":     "/skopeo",
+		"/skopeo/":    "/skopeo",
+		" /skopeo/ ":  "/skopeo",
+		"/a/b/":       "/a/b",
+	}
+	for in, want := range cases {
+		if got := normalizeBasePath(in); got != want {
+			t.Errorf("normalizeBasePath(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

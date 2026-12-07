@@ -456,6 +456,7 @@
                 <th>镜像包名字</th>
                 <th>镜像文件目录</th>
                 <th>大小</th>
+                <th>状态</th>
                 <th>上传时间</th>
                 <th class="text-center">操作</th>
               </tr>
@@ -506,6 +507,29 @@
   </div>
 
   <script>
+    // ======================= 反向代理前缀（BASE_PATH） =======================
+    // 页面始终通过 <prefix>/static 提供；从当前地址反推前缀，支持 nginx 挂在 /skopeo 下
+    const BASE_PATH = (() => {
+      let p = location.pathname.replace(/\/index\.html$/, '').replace(/\/+$/, '');
+      if (p.endsWith('/static')) p = p.slice(0, -'/static'.length);
+      return p;
+    })();
+    axios.defaults.baseURL = BASE_PATH;
+
+    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+    // 分片 sha256：仅安全上下文（https / localhost）可用；不可用时返回空串，由后端跳过校验
+    async function sha256Hex(blob) {
+      if (!(window.crypto && window.crypto.subtle)) return '';
+      try {
+        const buf = await blob.arrayBuffer();
+        const d = await crypto.subtle.digest('SHA-256', buf);
+        return Array.from(new Uint8Array(d)).map(b => b.toString(16).padStart(2, '0')).join('');
+      } catch (e) {
+        return '';
+      }
+    }
+
     // ======================= 访问令牌（对应服务端 ADMIN_TOKEN） =======================
     let authed = false; // 是否已通过服务端鉴权
     function authToken() { return (localStorage.getItem('adminToken') || '').trim(); }
@@ -743,7 +767,7 @@
       btn.disabled = true;
       writeTermLine(cCyan + '[测试连通] ' + registry + cReset);
       try {
-        const resp = await fetch('/api/registry-test', {
+        const resp = await fetch(BASE_PATH + '/api/registry-test', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...authHeaders() },
           body: JSON.stringify({ registry, skipSSL })
@@ -767,7 +791,7 @@
       btn.disabled = true;
       writeTermLine(cCyan + '[测试登录] ' + registry + ' (' + username + ')' + cReset);
       try {
-        const resp = await fetch('/api/registry-auth-test', {
+        const resp = await fetch(BASE_PATH + '/api/registry-auth-test', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...authHeaders() },
           body: JSON.stringify({ registry, username, password, skipSSL })
@@ -902,7 +926,8 @@
 
     window.addEventListener('resize', resizeTerminal);
 
-    const wsBase = `ws://${window.location.host}/webterminal`;
+    const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsBase = `${wsProto}//${window.location.host}${BASE_PATH}/webterminal`;
     let socket = null;
     const commandInput = document.getElementById("commandInput");
     const imageFileSelect = document.getElementById('imageFile');
@@ -956,13 +981,16 @@
       }
     }
 
-    // ===== 分片上传（断点续传 + 暂停/取消 + 速度/剩余时间/总耗时）=====
-    const CHUNK_SIZE = 5 * 1024 * 1024; // 5MB
+    // ===== 分片上传 v2（init/chunk/resume/complete + 暂停/取消 + 速度/剩余时间/总耗时）=====
     let uploadState = {
       active: false,
       paused: false,
       cancelled: false,
       file: null,
+      name: '',
+      chunkSize: 0,
+      totalChunks: 0,
+      missingSet: new Set(),
       xhr: null,
       startedAt: 0,
       elapsedMs: 0,
@@ -1081,63 +1109,105 @@
 
     function cancelUpload() {
       if (!uploadState.active) return;
+      const name = uploadState.name;
       uploadState.cancelled = true;
       if (uploadState.xhr) {
         try { uploadState.xhr.abort(); } catch (e) {}
       }
       uploadState.elapsedMs += Date.now() - uploadState.lastTickAt;
       stopUploadTicker();
-      const msg = `已取消（已保留已传分片，可续传）`;
       uploadState.active = false;
       uploadState.paused = false;
+      if (name) {
+        fetch(BASE_PATH + '/upload/cancel?filename=' + encodeURIComponent(name), { method: 'DELETE', headers: authHeaders() }).catch(() => {});
+      }
+      const msg = '已取消并清理未完成上传';
       setUploadUI(msg);
-      const dropZoneText = document.getElementById('dropZoneText');
-      dropZoneText.textContent = msg + ' - 重新选择同名文件可断点续传';
+      document.getElementById('dropZoneText').textContent = msg;
       document.getElementById('uploadButton').style.display = '';
       document.getElementById('uploadButton').textContent = '选择文件';
       document.getElementById('uploadFile').value = '';
       document.getElementById('dropZone').style.background = '#fff7ed';
     }
 
-    // 同名冲突三选一：返回 'overwrite'(覆盖) / 'rename'(改名) / 'cancel'(取消) / null(无冲突直接传)
-    async function checkSameNameConflict(filename) {
-      let exists = false;
-      try {
-        const resp = await fetch('/files', { headers: authHeaders() });
-        const data = await resp.json();
-        // /files 直接返回数组 [{name,address,size,mtime}]（不是 {files:[...]}）
-        const files = Array.isArray(data) ? data : (data.files || []);
-        exists = files.some(f => f.name === filename);
-      } catch (e) { return null; } // 查询失败不阻断，直接传
-      if (!exists) return null; // 无冲突，直接传
-      // 有同名，弹三选一（点选：覆盖 / 改名 / 取消）
-      const newName = await generateUniqueName(filename);
-      return await showChoice({
-        title: '同名文件',
-        message: `upload 目录已存在同名文件「${filename}」，请选择：`,
-        options: [
-          { label: '覆盖（删除旧文件，传新的）', value: 'overwrite' },
-          { label: `改名（自动加后缀 ${newName}）`, value: 'rename', primary: true },
-          { label: '取消上传', value: 'cancel' }
-        ]
-      });
-    }
-
-    // 生成不冲突的新文件名：nginx.tar → nginx-2.tar（递增直到不冲突）
+    // 生成不冲突的新文件名：nginx.tar → nginx-2.tar（递增直到 /images 里没重名）
     async function generateUniqueName(filename) {
       const dot = filename.lastIndexOf('.');
       const base = dot > 0 ? filename.slice(0, dot) : filename;
       const ext = dot > 0 ? filename.slice(dot) : '';
-      let exists = new Set();
+      const used = new Set();
       try {
-        const resp = await fetch('/files', { headers: authHeaders() });
-        const data = await resp.json();
-        const files = Array.isArray(data) ? data : (data.files || []);
-        exists = new Set(files.map(f => f.name));
+        const resp = await fetch(BASE_PATH + '/images', { headers: authHeaders() });
+        if (resp.ok) {
+          const list = await resp.json();
+          (Array.isArray(list) ? list : []).forEach(r => used.add(r.name));
+        }
       } catch (e) {}
       let n = 2;
-      while (exists.has(`${base}-${n}${ext}`)) n++;
+      while (used.has(`${base}-${n}${ext}`)) n++;
       return `${base}-${n}${ext}`;
+    }
+
+    // POST /upload/init；返回 {status, data}
+    async function initUpload(filename, size, overwrite) {
+      const resp = await fetch(BASE_PATH + '/upload/init', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ filename, size, overwrite: !!overwrite })
+      });
+      checkAuth(resp);
+      const data = await resp.json().catch(() => ({}));
+      return { status: resp.status, data };
+    }
+
+    // init 并处理同名冲突（exists / in_progress），返回 {name, init} 或 null(用户取消)
+    async function chooseUploadName(file) {
+      let name = file.name;
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const r = await initUpload(name, file.size, false);
+        if (r.status === 200) return { name, init: r.data };
+
+        if (r.status === 409 && r.data.conflict === 'exists') {
+          const newName = await generateUniqueName(name);
+          const action = await showChoice({
+            title: '同名文件',
+            message: `upload 目录已存在同名文件「${name}」，请选择：`,
+            options: [
+              { label: '覆盖（删除旧文件，传新的）', value: 'overwrite' },
+              { label: `改名（自动加后缀 ${newName}）`, value: 'rename', primary: true },
+              { label: '取消上传', value: 'cancel' }
+            ]
+          });
+          if (action === 'overwrite') {
+            const r2 = await initUpload(name, file.size, true);
+            if (r2.status === 200) return { name, init: r2.data };
+            throw new Error((r2.data && r2.data.error) || ('初始化失败 HTTP ' + r2.status));
+          }
+          if (action === 'rename') { name = newName; continue; }
+          return null;
+        }
+
+        if (r.status === 409 && r.data.conflict === 'in_progress') {
+          const action = await showChoice({
+            title: '存在未完成的上传',
+            message: `「${name}」有未完成的上传，可以继续续传，或放弃后重新上传。`,
+            options: [
+              { label: '续传（跳过已传分片）', value: 'resume', primary: true },
+              { label: '放弃并重新上传', value: 'restart' },
+              { label: '取消', value: 'cancel' }
+            ]
+          });
+          if (action === 'resume') return { name, init: null };
+          if (action === 'restart') {
+            await fetch(BASE_PATH + '/upload/cancel?filename=' + encodeURIComponent(name), { method: 'DELETE', headers: authHeaders() });
+            continue;
+          }
+          return null;
+        }
+
+        throw new Error((r.data && r.data.error) || ('初始化失败 HTTP ' + r.status));
+      }
+      throw new Error('无法生成可用文件名');
     }
 
     async function uploadSelectedFile() {
@@ -1146,56 +1216,68 @@
       if (!file) return;
       if (uploadState.active) return;
 
-      // 同名检测：upload 目录已有同名文件时，三选一（覆盖/改名/取消）
-      const action = await checkSameNameConflict(file.name);
-      if (action === 'cancel') return; // 用户取消（无冲突时 action 为 null，继续上传）
-      // 决定上传文件名 + 覆盖时清理旧文件
-      let uploadFile = file; // 后续分片逻辑用 uploadFile（覆盖=file，改名=新名 File）
-      if (action === 'rename') {
-        const newName = await generateUniqueName(file.name);
-        uploadFile = new File([file], newName, { type: file.type });
-      } else if (action === 'overwrite') {
-        // 覆盖：删旧文件 + 清 .parts 残留
+      let chosen;
+      try {
+        chosen = await chooseUploadName(file);
+      } catch (err) {
+        showAlert('上传初始化失败：' + (err && err.message ? err.message : err));
+        return;
+      }
+      if (!chosen) return; // 用户取消
+
+      const uploadName = chosen.name;
+      let chunkSize = chosen.init ? chosen.init.chunkSize : 0;
+      let totalChunks = chosen.init ? chosen.init.totalChunks : 0;
+      let missing = [];
+
+      if (chosen.init) {
+        missing = Array.from({ length: totalChunks }, (_, i) => i);
+      } else {
+        // 续传：从服务端拿 chunkSize / totalChunks / missing
         try {
-          await fetch(`/files?name=${encodeURIComponent(file.name)}`, { method: 'DELETE', headers: authHeaders() });
-          await fetch(`/upload/parts-clean?filename=${encodeURIComponent(file.name)}`, { method: 'DELETE', headers: authHeaders() });
-        } catch (e) {}
+          const rr = await fetch(BASE_PATH + '/upload/resume?filename=' + encodeURIComponent(uploadName), { headers: authHeaders() });
+          checkAuth(rr);
+          if (!rr.ok) throw new Error('HTTP ' + rr.status);
+          const rd = await rr.json();
+          if (rd.size !== file.size) {
+            showAlert('服务端存在同名未完成上传，但文件大小不一致，请重新选择「放弃并重新上传」');
+            return;
+          }
+          chunkSize = rd.chunkSize;
+          totalChunks = rd.totalChunks;
+          missing = rd.missing || [];
+        } catch (err) {
+          showAlert('续传信息读取失败：' + (err && err.message ? err.message : err));
+          return;
+        }
       }
 
-      const totalChunks = Math.ceil(uploadFile.size / CHUNK_SIZE);
       uploadState = {
-        active: true, paused: false, cancelled: false, file: uploadFile,
+        active: true, paused: false, cancelled: false, file,
+        name: uploadName, chunkSize, totalChunks, missingSet: new Set(missing),
         xhr: null, startedAt: Date.now(), elapsedMs: 0, lastTickAt: Date.now(),
-        uploadedBytes: 0, totalBytes: uploadFile.size, windowBytes: 0, windowStart: Date.now(),
-        speedBps: 0, timer: null, totalChunks
+        uploadedBytes: 0, totalBytes: file.size, windowBytes: 0, windowStart: Date.now(),
+        speedBps: 0, timer: null
       };
-      setUploadUI('准备上传...');
+
+      // 已传字节数 = 总大小 - 缺失分片的字节数
+      let already = 0;
+      for (let i = 0; i < totalChunks; i++) {
+        if (!uploadState.missingSet.has(i)) {
+          already += Math.min(chunkSize, file.size - i * chunkSize);
+        }
+      }
+      uploadState.uploadedBytes = already;
+      setUploadUI(already > 0 ? `断点续传：已跳过 ${totalChunks - missing.length}/${totalChunks} 片` : '开始上传...');
       startUploadTicker();
 
       try {
-        // query resume info
-        const resumeResp = await fetch(`/upload/resume?filename=${encodeURIComponent(uploadFile.name)}`, { headers: authHeaders() });
-        checkAuth(resumeResp);
-        const resumeData = await resumeResp.json();
-        const uploadedSet = new Set((resumeData && resumeData.uploaded) ? resumeData.uploaded : []);
-        // compute already uploaded bytes (approx; last chunk may be smaller)
-        let already = 0;
-        for (let i = 0; i < totalChunks; i++) {
-          if (uploadedSet.has(i)) {
-            const start = i * CHUNK_SIZE;
-            const end = Math.min(uploadFile.size, start + CHUNK_SIZE);
-            already += (end - start);
-          }
-        }
-        uploadState.uploadedBytes = already;
-        uploadState.uploadedSet = uploadedSet;
-        uploadState.nextIndex = 0;
-        setUploadUI(already > 0 ? `断点续传：已跳过 ${uploadedSet.size}/${totalChunks} 片` : '开始上传...');
         await runChunkUploadLoop();
       } catch (err) {
         if (uploadState.cancelled) return;
         stopUploadTicker();
         uploadState.active = false;
+        uploadState.paused = false;
         setUploadUI('上传失败');
         document.getElementById('dropZone').style.background = '#fee2e2';
         document.getElementById('dropZoneText').textContent = '上传失败：' + (err && err.message ? err.message : err);
@@ -1209,7 +1291,7 @@
       return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         uploadState.xhr = xhr;
-        xhr.open('POST', '/upload/chunk');
+        xhr.open('POST', BASE_PATH + '/upload/chunk');
         const t = authToken();
         if (t) xhr.setRequestHeader('X-Admin-Token', t);
         xhr.upload.onprogress = function(e) {
@@ -1230,74 +1312,91 @@
     }
 
     async function runChunkUploadLoop() {
-      const file = uploadState.file;
-      if (!file || uploadState.cancelled) return;
-      if (uploadState.paused) return;
+      const st = uploadState;
+      const file = st.file;
+      if (!file || st.cancelled) return;
+      if (st.paused) return;
 
-      const totalChunks = uploadState.totalChunks;
-      for (let i = 0; i < totalChunks; i++) {
-        if (uploadState.cancelled) return;
-        if (uploadState.paused) { setUploadUI('已暂停'); return; }
-        if (uploadState.uploadedSet && uploadState.uploadedSet.has(i)) continue;
+      for (let i = 0; i < st.totalChunks; i++) {
+        if (st.cancelled) return;
+        if (st.paused) { setUploadUI('已暂停'); return; }
+        if (!st.missingSet.has(i)) continue;
 
-        const start = i * CHUNK_SIZE;
-        const end = Math.min(file.size, start + CHUNK_SIZE);
+        const start = i * st.chunkSize;
+        const end = Math.min(file.size, start + st.chunkSize);
         const blob = file.slice(start, end);
+        // 分片 sha256（非安全上下文下为空串，后端跳过校验）
+        const hash = await sha256Hex(blob);
+
         const formData = new FormData();
-        formData.append('file', blob, file.name + '.part');
-        formData.append('filename', file.name);
+        formData.append('filename', st.name);
         formData.append('index', String(i));
-        formData.append('total', String(totalChunks));
+        formData.append('sha256', hash);
+        formData.append('file', blob, st.name + '.part');
 
         let lastLoaded = 0;
         await postChunkXHR(formData, (loaded) => {
           const delta = loaded - lastLoaded;
           if (delta > 0) {
             lastLoaded = loaded;
-            uploadState.uploadedBytes += delta;
+            st.uploadedBytes += delta;
             const now = Date.now();
-            const dt = (now - uploadState.windowStart) / 1000;
-            uploadState.windowBytes += delta;
+            const dt = (now - st.windowStart) / 1000;
+            st.windowBytes += delta;
             if (dt >= 1) {
-              uploadState.speedBps = uploadState.windowBytes / dt;
-              uploadState.windowBytes = 0;
-              uploadState.windowStart = now;
-            } else if (uploadState.speedBps === 0 && dt > 0) {
-              uploadState.speedBps = uploadState.windowBytes / dt;
+              st.speedBps = st.windowBytes / dt;
+              st.windowBytes = 0;
+              st.windowStart = now;
+            } else if (st.speedBps === 0 && dt > 0) {
+              st.speedBps = st.windowBytes / dt;
             }
-            setUploadUI(`上传中... ${Math.min(100, Math.floor((uploadState.uploadedBytes / uploadState.totalBytes) * 100))}%`);
+            setUploadUI(`上传中... ${Math.min(100, Math.floor((st.uploadedBytes / st.totalBytes) * 100))}%`);
           }
         });
-        // mark chunk as uploaded
-        uploadState.uploadedSet.add(i);
+        st.missingSet.delete(i);
       }
 
-      if (uploadState.cancelled) return;
-      // complete
-      setUploadUI('正在合并分片...');
-      const completeResp = await fetch('/upload/complete', {
+      if (st.cancelled) return;
+      // 提交校验（服务端立即返回，后台算整文件 sha256）
+      setUploadUI('正在提交校验...');
+      const completeResp = await fetch(BASE_PATH + '/upload/complete', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders() },
-        body: JSON.stringify({ filename: file.name, total: totalChunks })
+        body: JSON.stringify({ filename: st.name })
       });
       checkAuth(completeResp);
-      const completeData = await completeResp.json();
+      const completeData = await completeResp.json().catch(() => ({}));
       if (!completeResp.ok || !completeData.ok) {
-        throw new Error((completeData && completeData.error) ? completeData.error : '合并失败');
+        throw new Error((completeData && completeData.error) ? completeData.error : '提交校验失败');
       }
 
+      // 轮询 GET /images?name= 直到 ready
+      setUploadUI('校验中...');
+      let rec = null;
+      for (let n = 0; n < 600; n++) {
+        await sleep(1000);
+        if (st.cancelled) return;
+        const rr = await fetch(BASE_PATH + '/images?name=' + encodeURIComponent(st.name), { headers: authHeaders() });
+        checkAuth(rr);
+        if (rr.status === 404) throw new Error('镜像记录丢失');
+        const rd = await rr.json();
+        if (rd.status === 'ready') { rec = rd; break; }
+        if (rd.status === 'failed') throw new Error('整文件校验失败（sha256 不匹配或读取错误）');
+      }
+      if (!rec) throw new Error('校验超时');
+
       // finalize
-      uploadState.elapsedMs += Date.now() - uploadState.lastTickAt;
+      st.elapsedMs += Date.now() - st.lastTickAt;
       stopUploadTicker();
-      const totalMs = uploadState.elapsedMs;
-      const avgSpeed = totalMs > 0 ? (uploadState.totalBytes / (totalMs / 1000)) : 0;
-      uploadState.active = false;
-      uploadState.paused = false;
+      const totalMs = st.elapsedMs;
+      const avgSpeed = totalMs > 0 ? (st.totalBytes / (totalMs / 1000)) : 0;
+      st.active = false;
+      st.paused = false;
       document.getElementById('dropZone').style.background = '';
-      document.getElementById('dropZoneText').textContent = `上传完成：${file.name}`;
+      document.getElementById('dropZoneText').textContent = `上传完成：${st.name}`;
       const stats = document.getElementById('uploadStats');
       stats.style.display = '';
-      stats.textContent = `完成 100% | ${fmtBytes(uploadState.totalBytes)} | 平均速度 ${fmtBytes(avgSpeed)}/s | 总耗时 ${fmtDuration(totalMs)}`;
+      stats.textContent = `完成 100% | ${fmtBytes(st.totalBytes)} | 平均速度 ${fmtBytes(avgSpeed)}/s | 总耗时 ${fmtDuration(totalMs)} | sha256 ${(rec.sha256 || '').slice(0, 12)}…`;
       document.getElementById('uploadProgressWrap').style.display = '';
       document.getElementById('uploadProgressBar').style.width = '100%';
       document.getElementById('uploadButton').style.display = '';
@@ -1307,7 +1406,6 @@
       document.getElementById('uploadFile').value = '';
       getData();
     }
-
     function uploadImage() {
       const repo = document.getElementById('repo').value;
       const prefix = document.getElementById('prefix').value;
@@ -1448,9 +1546,21 @@
       return n.toFixed(n < 10 && i > 0 ? 1 : 0) + ' ' + units[i];
     }
 
+    function fmtTime(s) {
+      if (!s) return '-';
+      const d = new Date(s);
+      if (isNaN(d.getTime())) return s;
+      const p = (n) => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+    }
+
+    function statusText(s) {
+      return ({ ready: '已完成', completing: '校验中', failed: '校验失败' })[s] || s || '-';
+    }
+
     async function deleteFile() {
       if (!await showConfirm('确认清空所有文件？此操作不可恢复。')) return;
-      axios.delete('/files?all=true').then(response => {
+      axios.delete('/images?all=true').then(response => {
         getData();
         showAlert('已清空所有文件！');
       }).catch(error => {
@@ -1460,7 +1570,7 @@
 
     async function deleteOne(name) {
       if (!await showConfirm('确认删除镜像包「' + name + '」？此操作不可恢复。')) return;
-      axios.delete('/files?name=' + encodeURIComponent(name)).then(() => {
+      axios.delete('/images?name=' + encodeURIComponent(name)).then(() => {
         getData();
       }).catch(() => showAlert('删除失败，请重试！'));
     }
@@ -1471,7 +1581,7 @@
       if (!await showConfirm('确认删除选中的 ' + checked.length + ' 个文件？此操作不可恢复。')) return;
       let pending = checked.length;
       checked.forEach(cb => {
-        axios.delete('/files?name=' + encodeURIComponent(cb.dataset.name)).then(() => {
+        axios.delete('/images?name=' + encodeURIComponent(cb.dataset.name)).then(() => {
         }).catch(() => {}).finally(() => {
           pending--;
           if (pending === 0) { getData(); }
@@ -1513,9 +1623,10 @@
       const end = start + pageSize;
       const slice = pageData.slice(start, end);
 
-      // 下拉框始终放全量（上传选择不受分页影响）
+      // 下拉框始终放全量（推送选择不受分页影响），只列已完成校验（ready）的镜像包
       imageFileSelect.innerHTML = '<option value="">选择镜像包</option>';
       pageData.forEach(r => {
+        if (r.status !== 'ready') return;
         const option = document.createElement('option');
         option.value = r.address;
         option.textContent = r.name;
@@ -1531,17 +1642,19 @@
         option.textContent = "没有可用的镜像包，请先上传";
         imageFileSelect.appendChild(option);
         const row = document.createElement('tr');
-        row.innerHTML = '<td colspan="6" class="p-6 text-center text-gray-500">没有可用的镜像记录</td>';
+        row.innerHTML = '<td colspan="7" class="p-6 text-center text-gray-500">没有可用的镜像记录</td>';
         tableBody.appendChild(row);
       } else {
-        slice.forEach(({ name, address, size, mtime }) => {
+        slice.forEach(({ name, address, size, status, mtime }) => {
           const row = document.createElement('tr');
+          const badge = status === 'ready' ? 'text-green-600' : (status === 'failed' ? 'text-red-600' : 'text-yellow-600');
           row.innerHTML = `
             <td><input type="checkbox" data-name="${name}"></td>
             <td class="font-medium">${name}</td>
             <td class="text-gray-500 font-mono text-xs">${address}</td>
             <td class="text-gray-600 text-sm">${fmtSize(size)}</td>
-            <td class="text-gray-500 text-sm">${mtime || '-'}</td>
+            <td class="text-sm ${badge}">${statusText(status)}</td>
+            <td class="text-gray-500 text-sm">${fmtTime(mtime)}</td>
             <td class="text-center"><button type="button" class="btn btn-red text-xs py-1 px-3" onclick="deleteOne('${name.replace(/'/g, "\\'")}')">删除</button></td>`;
           tableBody.appendChild(row);
         });
@@ -1558,7 +1671,7 @@
 
     function getData() {
       currentPage = 1;
-      axios.get('/files')
+      axios.get('/images')
         .then(response => {
           authed = true; updateAuthStatus();
           pageData = response.data || [];
