@@ -447,6 +447,7 @@
             <button type="button" onclick="deleteFile()" class="btn btn-red">清空文件</button>
           </div>
         </div>
+        <div class="text-sm text-gray-600 mb-3" id="uploadUsage">当前上传占用：计算中…</div>
         <div class="card overflow-hidden">
           <table class="table" id="recordTable">
             <thead>
@@ -1668,6 +1669,19 @@
       if (btnNext) btnNext.disabled = currentPage >= totalPages;
     }
 
+    // 当前磁盘使用情况：统计上传目录内当前文件的总大小与数量
+    function loadUploadUsage() {
+      const el = document.getElementById('uploadUsage');
+      axios.get('/api/usage')
+        .then(response => {
+          const d = response.data || {};
+          const bytes = d.bytes || 0;
+          const files = d.files || 0;
+          if (el) el.textContent = files > 0 ? '当前上传占用：约 ' + fmtBytes(bytes) + '（' + files + ' 个文件）' : '当前上传占用：0 B（没有上传文件）';
+        })
+        .catch(() => { if (el) el.textContent = '当前上传占用：-'; });
+    }
+
     function getData() {
       currentPage = 1;
       axios.get('/images')
@@ -1675,6 +1689,7 @@
           authed = true; updateAuthStatus();
           pageData = response.data || [];
           renderPage();
+          loadUploadUsage();
         })
         .catch(error => {
           if (error.response && error.response.status === 401) {

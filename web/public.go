@@ -101,6 +101,7 @@ func Server(port string) {
 		api.POST("/api/inspect", apiInspect) // skopeo inspect
 		api.POST("/api/copy", apiCopy)       // skopeo copy (registry->registry)
 		api.POST("/api/delete", apiDelete)   // skopeo delete
+		api.GET("/api/usage", apiUsageHandler) // 上传目录磁盘占用统计
 		api.POST("/api/registry-test", registryTestHandler)         // 测试仓库连通性
 		api.POST("/api/registry-auth-test", registryAuthTestHandler) // 测试账号登录
 
@@ -127,6 +128,32 @@ func Server(port string) {
 	}
 	startGCLoop()
 	r.Run(":" + port)
+}
+
+// GET /api/usage -> 当前上传目录占用统计（文件数 + 总大小）
+func apiUsageHandler(c *gin.Context) {
+    bytes, files := totalUploadUsage()
+    c.JSON(http.StatusOK, gin.H{"ok": true, "files": files, "bytes": bytes})
+}
+
+// totalUploadUsage 统计上传目录下的文件总大小与数量（跳过隐藏项与目录）。
+func totalUploadUsage() (int64, int) {
+    entries, err := os.ReadDir(uploadDir)
+    if err != nil {
+        return 0, 0
+    }
+    var total int64
+    count := 0
+    for _, e := range entries {
+        if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+            continue
+        }
+        if info, err := e.Info(); err == nil {
+            total += info.Size()
+            count++
+        }
+    }
+    return total, count
 }
 
 // ======================= 对标 skopeo 的 REST API =======================
