@@ -2330,6 +2330,8 @@
     }
 
     // v3.1：下载带页面内进度 + 可取消（fetch 流式 + AbortController）
+    // 优先 File System Access API（Chrome/Edge + 安全上下文）：弹"选择保存位置"对话框，
+    // 边下边写磁盘不占内存；不支持的环境回退为内存 blob 下载
     let pullDownloadAbort = null;
 
     function fmtMB(n) { return (n / 1048576).toFixed(1) + 'MB'; }
@@ -2341,11 +2343,26 @@
       const prog = document.getElementById('pullDownloadProgress');
       if (btn) btn.disabled = true;
       if (cancelBtn) cancelBtn.style.display = '';
-      if (prog) { prog.style.display = ''; prog.textContent = '下载中… 0%'; }
+      if (prog) { prog.style.display = ''; prog.textContent = '准备下载…'; }
 
       const ac = new AbortController();
       pullDownloadAbort = ac;
+      let writable = null;
+      let received = 0;
       try {
+        // 先弹保存位置对话框（必须在点击手势内立即调用）
+        if (window.showSaveFilePicker) {
+          try {
+            const handle = await window.showSaveFilePicker({ suggestedName: pullFileName || 'image.tar' });
+            writable = await handle.createWritable();
+          } catch (e) {
+            if (e && e.name === 'AbortError') {
+              if (prog) prog.textContent = '已取消下载';
+              return;
+            }
+            throw e;
+          }
+        }
         const t = authToken();
         const headers = t ? { 'X-Admin-Token': t } : {};
         const resp = await fetch(BASE_PATH + '/api/pull/' + encodeURIComponent(pullTaskId) + '/file', { signal: ac.signal, headers });
@@ -2363,14 +2380,17 @@
         const total = parseInt(resp.headers.get('Content-Length') || '0', 10);
         const reader = resp.body.getReader();
         const chunks = [];
-        let received = 0;
         let winStart = Date.now();
         let winBytes = 0;
         let speedBps = 0;
         for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
-          chunks.push(value);
+          if (writable) {
+            await writable.write(value); // 边下边写磁盘，不占内存
+          } else {
+            chunks.push(value);
+          }
           received += value.length;
           const now = Date.now();
           const dt = (now - winStart) / 1000;
@@ -2387,16 +2407,22 @@
               : '下载中… ' + fmtMB(received) + speedTxt;
           }
         }
-        const blob = new Blob(chunks, { type: 'application/octet-stream' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = pullFileName || 'image.tar';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 5000);
-        if (prog) prog.textContent = '下载完成';
+        if (writable) {
+          await writable.close();
+          writable = null;
+          if (prog) prog.textContent = '下载完成';
+        } else {
+          const blob = new Blob(chunks, { type: 'application/octet-stream' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = pullFileName || 'image.tar';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 5000);
+          if (prog) prog.textContent = '下载完成';
+        }
       } catch (err) {
         if (err && err.name === 'AbortError') {
           if (prog) prog.textContent = '已取消下载';
@@ -2404,6 +2430,14 @@
           const msg = (err && err.message) ? err.message : '无法连接服务器，请确认服务已启动后重试';
           if (prog) prog.textContent = '下载失败';
           showAlert('下载失败：' + msg);
+        }
+        // 已写一部分则保留部分文件；一个字节都没写则丢弃
+        if (writable) {
+          try {
+            if (received > 0) await writable.close();
+            else await writable.abort();
+          } catch (e) { /* 忽略收尾错误 */ }
+          writable = null;
         }
       } finally {
         pullDownloadAbort = null;
