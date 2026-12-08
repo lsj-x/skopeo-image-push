@@ -27,6 +27,25 @@ services:
       - "${PORT:-8088}:8088"
     volumes:
       - uploads:/app/uploads
+      - downloads:/app/downloads
+      - tmp:/app/tmp
+    # v3 需求 9：硬件资源硬限制 + 软限制
+    cpus: "4"
+    mem_limit: 8g
+    memswap_limit: 8g
+    pids_limit: 200
+    environment:
+      # Go 软内存上限（超出触发 GC 更积极）
+      - GOMEMLIMIT=6GiB
+      # v3：四维并发限流（上传/推送/导出/下载）
+      - MAX_UPLOAD_CONCURRENCY=3
+      - MAX_PUSH_CONCURRENCY=2
+      - MAX_PULL_CONCURRENCY=2
+      - MAX_DOWNLOAD_CONCURRENCY=3
+      # v3：skopeo 执行控制
+      - SKOPEO_TIMEOUT=60m
+      - SKOPEO_RETRY_TIMES=3
+      - SKOPEO_TMPDIR=/app/tmp
     restart: unless-stopped
     # 如目标 registry 也是容器且在同一网络，可直接用容器名/服务名访问
     depends_on:
@@ -36,4 +55,8 @@ volumes:
   zot-data:
     driver: local
   uploads:
+    driver: local
+  downloads:
+    driver: local
+  tmp:
     driver: local
