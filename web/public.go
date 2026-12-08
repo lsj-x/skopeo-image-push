@@ -831,8 +831,7 @@ func executePushJob(j pushJob) {
 	} else {
 		j.s.Write([]byte("\n" + cGreen + "[成功] 镜像已推送到 " + cReset + j.dest + "\n"))
 		if j.deleteAfter && !keepUploads {
-			if rmErr := os.Remove(j.tarFile); rmErr == nil {
-				removeImageRecord(filepath.Base(j.tarFile))
+			if rmErr := cleanupPushedFile(j.tarFile); rmErr == nil {
 				j.s.Write([]byte("[清理] 已自动删除镜像包: " + j.tarFile + "\n"))
 			} else {
 				j.s.Write([]byte("[清理] 自动删除镜像包失败: " + rmErr.Error() + "\n"))

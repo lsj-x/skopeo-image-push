@@ -89,7 +89,7 @@ func listFilesFlattened() []fileEntry {
 				FilePath:    localRepoPath(name),
 				Source:      "local",
 				Size:        info.Size(),
-				ModifyTime: time.Now().UTC().Format(time.RFC3339),
+				ModifyTime:  info.ModTime().UTC().Format(time.RFC3339),
 				Status:      "local",
 			})
 		}
@@ -124,7 +124,7 @@ func listFilesFlattened() []fileEntry {
 					FilePath:    downloadTaskPath(tid, name),
 					Source:      "download",
 					Size:        info.Size(),
-					ModifyTime: time.Now().UTC().Format(time.RFC3339),
+					ModifyTime:  info.ModTime().UTC().Format(time.RFC3339),
 					Status:      "done",
 				})
 			}

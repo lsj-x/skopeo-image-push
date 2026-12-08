@@ -38,6 +38,8 @@ var (
 	uploadDir       = envString("UPLOAD_DIR", "./uploads")
 	uploadChunkSize = envBytes("UPLOAD_CHUNK_SIZE", 32<<20)
 	uploadGCHours   = envInt("UPLOAD_GC_HOURS", 24)
+	// staleFileDays v3：定时清道夫清理 tasks/downloads 下超过 N 天且空闲的残包
+	staleFileDays = envInt("STALE_FILE_DAYS", 7)
 	// downloadDir 镜像下载区根目录（v3：/app/downloads/<TaskID>/文件名.tar）
 	downloadDir = envString("DOWNLOAD_DIR", "./downloads")
 

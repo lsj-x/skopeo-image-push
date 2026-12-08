@@ -1444,7 +1444,7 @@
       document.getElementById('uploadFile').value = '';
       getData();
     }
-    function uploadImage() {
+    async function uploadImage() {
       const repo = document.getElementById('repo').value;
       const prefix = document.getElementById('prefix').value;
       const image = document.getElementById('image').value;
@@ -1455,6 +1455,15 @@
       const skipSSLVerify = document.getElementById('skipSSLVerify').checked ? 'true' : 'false';
       const deleteAfterUpload = document.getElementById('deleteAfterUpload').checked ? 'true' : 'false';
       if (!imageFile) { showAlert("请选择一个离线镜像包"); return; }
+      // v3 防呆：服务器本地/镜像下载来源的文件若勾选推送后删除，需二次确认
+      if (deleteAfterUpload === 'true') {
+        const sel = (pageData || []).find(r => (r.filePath || r.address) === imageFile);
+        const src = sel ? (sel.source || 'web') : 'web';
+        if (src === 'local' || src === 'download') {
+          const label = src === 'local' ? '[服务器本地]' : '[镜像下载]';
+          if (!await showConfirm('该文件来源为' + label + '，推送成功后原文件将被永久删除，确认继续？')) return;
+        }
+      }
       commandInput.value = `image-push ${imageFile} ${repo} ${prefix} ${image} ${tag} ${username} ${password} ${skipSSLVerify} ${deleteAfterUpload}`;
       sendCommand();
     }

@@ -12,14 +12,44 @@ import (
 // startGCLoop 启动后台清理 goroutine：启动时扫一轮，之后每小时一轮。
 func startGCLoop() {
 	maxIdle := time.Duration(uploadGCHours) * time.Hour
+	maxStale := time.Duration(staleFileDays) * 24 * time.Hour
 	go func() {
 		gcOnce(maxIdle, time.Now())
+		sweepStaleFiles(maxStale, time.Now())
 		ticker := time.NewTicker(time.Hour)
 		defer ticker.Stop()
 		for range ticker.C {
 			gcOnce(maxIdle, time.Now())
+			sweepStaleFiles(maxStale, time.Now())
 		}
 	}()
+}
+
+// sweepStaleFiles v3 定时清道夫：清理 tasks/downloads 下超过 maxAge 且空闲的残包。
+// 跳过活跃文件（上传/推送/导出/下载中），local_repo 不参与自动清理。
+func sweepStaleFiles(maxAge time.Duration, now time.Time) int {
+	removed := 0
+	for _, f := range listFilesFlattened() {
+		if f.Source != "web" && f.Source != "download" {
+			continue
+		}
+		if _, active := fileActiveStatus(f.FilePath); active {
+			continue
+		}
+		mt, err := time.Parse(time.RFC3339, f.ModifyTime)
+		if err != nil {
+			continue
+		}
+		if now.Sub(mt) <= maxAge {
+			continue
+		}
+		if err := cleanupPushedFile(f.FilePath); err != nil {
+			continue
+		}
+		log.Infof("清道夫: 清理过期残包 %s（来源 %s，最后修改 %s）", f.FilePath, f.Source, f.ModifyTime)
+		removed++
+	}
+	return removed
 }
 
 // gcOnce 清理闲置超时的未完成上传，返回清理数量。
