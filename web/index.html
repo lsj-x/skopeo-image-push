@@ -539,8 +539,9 @@
           </div>
         </div>
         <div class="text-sm text-gray-600 mb-3" id="uploadUsage">当前上传占用：计算中…</div>
-        <div class="mb-3">
+        <div class="mb-3 flex items-center gap-2">
           <input type="text" id="fileSearch" class="input px-3 py-2 border rounded text-sm w-full max-w-md" placeholder="搜索镜像包文件名…" oninput="debounceSearch()" />
+          <button type="button" onclick="refreshFiles(this)" class="btn btn-ghost" title="重新拉取服务器文件列表">刷新</button>
         </div>
         <div class="card overflow-hidden">
           <table class="table" id="recordTable">
@@ -1051,32 +1052,90 @@
 
     // 建立/重建终端 WebSocket 连接（带当前令牌）
     // v3：可携带 TaskID，只接收该任务的日志（日志精准隔离）
+    // 返回 Promise：连接打开时 resolve，失败/被关闭时 reject（调用方通常不关心失败）
+    let socketReady = null;      // 当前 socket 的打开 Promise
+    let reconnectTimer = null;   // 自动重连定时器
     function connectTerminal(taskId) {
       activeTaskId = taskId || null;
-      if (socket) { try { socket.onclose = null; socket.onerror = null; socket.close(); } catch (e) {} }
+      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+      if (socket) {
+        try {
+          socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null;
+          socket.close();
+        } catch (e) {}
+      }
       const t = authToken();
       const params = [];
       if (t) params.push('token=' + encodeURIComponent(t));
       if (activeTaskId) params.push('taskId=' + encodeURIComponent(activeTaskId));
       const url = params.length ? wsBase + '?' + params.join('&') : wsBase;
-      socket = new WebSocket(url);
-      socket.onmessage = (event) => {
-        const data = event.data.replace(/\r?\n/g, '\r\n');
-        const coloredData = data.replace(/\[(INFO|DEBUG|ERROR)\]/g, (match) => {
-          let colorCode;
-          switch (match) {
-            case '[INFO]': colorCode = '32'; break;
-            case '[DEBUG]': colorCode = '34'; break;
-            case '[ERROR]': colorCode = '31'; break;
-            default: colorCode = '0';
-          }
-          return `\x1b[${colorCode}m${match}\x1b[0m`;
-        });
-        // write 是异步的（数据先入缓冲区、下一帧才渲染）；用回调确保数据真正写入缓冲区后再滚动，
-        // 否则 scrollToBottom 算早了，最后一行会被裁掉显示不出来
-        term.write(coloredData, () => term.scrollToBottom());
-      };
+      const ws = new WebSocket(url);
+      socket = ws;
+      socketReady = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('连接超时')), 8000);
+        ws.onopen = () => { clearTimeout(timer); resolve(true); };
+        ws.onmessage = (event) => {
+          const data = event.data.replace(/\r?\n/g, '\r\n');
+          const coloredData = data.replace(/\[(INFO|DEBUG|ERROR)\]/g, (match) => {
+            let colorCode;
+            switch (match) {
+              case '[INFO]': colorCode = '32'; break;
+              case '[DEBUG]': colorCode = '34'; break;
+              case '[ERROR]': colorCode = '31'; break;
+              default: colorCode = '0';
+            }
+            return `\x1b[${colorCode}m${match}\x1b[0m`;
+          });
+          // write 是异步的（数据先入缓冲区、下一帧才渲染）；用回调确保数据真正写入缓冲区后再滚动，
+          // 否则 scrollToBottom 算早了，最后一行会被裁掉显示不出来
+          term.write(coloredData, () => term.scrollToBottom());
+        };
+        ws.onerror = () => { clearTimeout(timer); };
+        ws.onclose = () => {
+          clearTimeout(timer);
+          reject(new Error('连接已关闭'));
+          // 只有当前 socket 意外断开才自动重连（切换任务标签属于主动关闭，不重连）
+          if (socket === ws) scheduleReconnect();
+        };
+      });
+      socketReady.catch(() => {});
+      return socketReady;
     }
+
+    // 意外断线后自动重连（后台重启、网络抖动、代理超时都走这里）
+    function scheduleReconnect() {
+      if (reconnectTimer) return;
+      term.write('\r\n\x1b[33m[连接已断开，正在自动重连…]\x1b[0m\r\n');
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        connectTerminal(activeTaskId).then(() => {
+          term.write('\x1b[32m[已重新连接]\x1b[0m\r\n');
+        }).catch(() => scheduleReconnect());
+      }, 1500);
+    }
+
+    // 发送前确保连接可用：未连接则先重连，最多等 8 秒
+    async function ensureSocket() {
+      if (socket && socket.readyState === 1) return true;
+      if (socket && socket.readyState === 0 && socketReady) {
+        try { await socketReady; } catch (e) { /* 失败则下面再新建连接 */ }
+        if (socket && socket.readyState === 1) return true;
+      }
+      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+      try {
+        await connectTerminal(activeTaskId);
+        return socket && socket.readyState === 1;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    // 页面重新可见时若连接已断，立即重连
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && socket && socket.readyState !== 1 && !reconnectTimer) {
+        ensureSocket();
+      }
+    });
 
     // v3：任务日志标签页（每个任务一个独立面板，带 TaskID）
     let activeTaskId = null;
@@ -1113,11 +1172,17 @@
       renderTaskTabs();
     }
     // v3：精准取消当前任务标签页对应的推送任务
-    function cancelActiveTask() {
+    async function cancelActiveTask() {
       if (!activeTaskId) { showAlert('当前在全局终端，请先切换到对应任务标签页再取消'); return; }
-      if (socket && socket.readyState === 1) {
+      if (!await ensureSocket()) {
+        showAlert('与服务器的连接已断开，暂时无法发送取消请求，请稍后重试');
+        return;
+      }
+      try {
         socket.send('cancel ' + activeTaskId);
         term.write(`\x1b[33m> cancel ${activeTaskId}\x1b[0m\r\n`);
+      } catch (e) {
+        showAlert('发送取消请求失败：连接已断开');
       }
     }
 
@@ -1136,14 +1201,26 @@
       return command;
     }
 
-    function sendCommand() {
+    // v3：发送前确保 WebSocket 可用（页面长时间停留/后台重启导致断线时先自动重连）
+    // 返回 true 表示命令已发出，false 表示发送失败（命令保留在输入框，便于重试）
+    async function sendCommand() {
       const command = commandInput.value.trim();
-      if (command) {
-        socket.send(command); // 真实命令（含密码）发给服务端
-        term.write(`\x1b[32m> ${redactCommandForDisplay(command)}\x1b[0m\r\n`); // 终端回显脱敏
-        term.scrollToBottom(); // 回显命令后滚到底部
-        commandInput.value = "";
+      if (!command) return false;
+      const ok = await ensureSocket();
+      if (!ok || !socket || socket.readyState !== 1) {
+        showAlert('与服务器的连接已断开，命令未发送。系统会自动重连，请稍后点击“发送”重试（命令已保留在输入框）。');
+        return false;
       }
+      try {
+        socket.send(command); // 真实命令（含密码）发给服务端
+      } catch (e) {
+        showAlert('命令发送失败：连接已断开，请重试（命令已保留在输入框）');
+        return false;
+      }
+      term.write(`\x1b[32m> ${redactCommandForDisplay(command)}\x1b[0m\r\n`); // 终端回显脱敏
+      term.scrollToBottom(); // 回显命令后滚到底部
+      commandInput.value = "";
+      return true;
     }
 
     // ===== 分片上传 v2（init/chunk/resume/complete + 暂停/取消 + 速度/剩余时间/总耗时）=====
@@ -1598,7 +1675,9 @@
       const parallelCopies = document.getElementById('parallelCopies') ? document.getElementById('parallelCopies').value : '4';
       commandInput.value = `image-push ${imageFile} ${repo} ${prefix} ${image} ${tag} ${username} ${password} ${skipSSLVerify} ${deleteAfterUpload} ${taskId} ${parallelCopies}`;
       addTaskTab(taskId, imageFile.split('/').pop());
-      sendCommand();
+      // v3：命令确认真正发出后再切任务标签；连接断开时命令会保留在输入框
+      const sent = await sendCommand();
+      if (!sent) return;
       // 切到该任务标签页，日志点对点隔离展示
       setTimeout(() => activateTaskTab(taskId), 60);
     }
@@ -1907,14 +1986,28 @@
 
     // v3：文件管理搜索（前端防抖，实时过滤文件名）
     let fileSearchTimer = null;
+    let allFiles = [];
+    function applyFileSearch() {
+      const kw = (document.getElementById('fileSearch')?.value || '').trim().toLowerCase();
+      pageData = kw ? allFiles.filter(r => (r.displayName || r.name || '').toLowerCase().includes(kw)) : allFiles;
+      renderPage();
+    }
     function debounceSearch() {
       clearTimeout(fileSearchTimer);
-      fileSearchTimer = setTimeout(() => {
-        const kw = (document.getElementById('fileSearch')?.value || '').trim().toLowerCase();
-        const src = pageData || [];
-        pageData = kw ? src.filter(r => (r.displayName || r.name || '').toLowerCase().includes(kw)) : src;
-        renderPage();
-      }, 300);
+      fileSearchTimer = setTimeout(applyFileSearch, 300);
+    }
+
+    // v3：手动刷新文件列表（重新拉取服务器三轨文件）
+    async function refreshFiles(btn) {
+      lockButton(btn, 1000);
+      try {
+        await getData();
+        if (btn) {
+          const old = btn.textContent;
+          btn.textContent = '已刷新';
+          setTimeout(() => { btn.textContent = old; }, 900);
+        }
+      } catch (e) {}
     }
 
     // 当前磁盘使用情况：统计上传目录内当前文件的总大小与数量
@@ -1969,15 +2062,22 @@
       }
     }
 
-    function connectPullWs(taskId) {
-      if (pullSocket) { try { pullSocket.close(); } catch (e) {} }
+    function connectPullWs(taskId, isReconnect) {
+      if (pullSocket) {
+        try { pullSocket.onclose = null; pullSocket.close(); } catch (e) {}
+      }
       const t = authToken();
       const params = [];
       if (t) params.push('token=' + encodeURIComponent(t));
       params.push('taskId=' + encodeURIComponent(taskId));
-      pullSocket = new WebSocket(wsBase + '?' + params.join('&'));
-      pullSocket.onmessage = (event) => {
+      const ws = new WebSocket(wsBase + '?' + params.join('&'));
+      pullSocket = ws;
+      let firstMessage = true;
+      ws.onmessage = (event) => {
         const el = document.getElementById('pullLog');
+        // 断线重连后服务端会回放完整日志快照，先清空避免重复堆叠
+        if (isReconnect && firstMessage) el.textContent = '';
+        firstMessage = false;
         el.textContent += event.data;
         el.scrollTop = el.scrollHeight;
         const text = event.data;
@@ -1990,12 +2090,36 @@
           setPullStatus('已取消', 'text-gray-600');
         }
       };
+      ws.onclose = () => {
+        // 任务未结束时意外断线（后台重启/网络抖动）：自动重连并回放最新日志
+        if (pullSocket === ws && pullTaskId === taskId) {
+          const st = document.getElementById('pullStatus').textContent;
+          if (st === '导出中…' || st === '未开始') {
+            setTimeout(() => connectPullWs(taskId, true), 1500);
+          }
+        }
+      };
     }
 
-    function cancelPull() {
+    async function cancelPull() {
       if (!pullTaskId) { showAlert('当前没有导出任务'); return; }
-      if (pullSocket && pullSocket.readyState === 1) {
+      if (!pullSocket || pullSocket.readyState !== 1) {
+        connectPullWs(pullTaskId, true);
+        try {
+          await new Promise((resolve, reject) => {
+            const ws = pullSocket;
+            const timer = setTimeout(() => reject(new Error('timeout')), 5000);
+            ws.onopen = () => { clearTimeout(timer); resolve(); };
+          });
+        } catch (e) {
+          showAlert('与服务器的连接已断开，暂时无法取消导出任务');
+          return;
+        }
+      }
+      try {
         pullSocket.send('cancel ' + pullTaskId);
+      } catch (e) {
+        showAlert('发送取消失败：连接已断开');
       }
     }
 
@@ -2025,11 +2149,11 @@
 
     function getData() {
       currentPage = 1;
-      axios.get('/api/files')
+      return axios.get('/api/files')
         .then(response => {
           authed = true; updateAuthStatus();
-          pageData = response.data || [];
-          renderPage();
+          allFiles = response.data || [];
+          applyFileSearch();
           loadUploadUsage();
         })
         .catch(error => {
