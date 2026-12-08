@@ -140,6 +140,7 @@ func Server(port string) {
 
 		// v3 全局文件列表（tasks / local_repo / downloads 拍平）
 		api.GET("/api/files", apiFilesHandler)
+		api.DELETE("/api/files", apiDeleteFilesHandler) // v3：删除/清空（活跃文件拦截）
 
 		// --- 对标 skopeo 的 REST API（镜像管理） ---
 		api.GET("/api/tags", apiListTags)    // skopeo list-tags
@@ -804,6 +805,9 @@ func executePushJob(j pushJob) {
 	defer j.s.Set("currentTask", nil)
 	j.s.Set("taskInProgress", true)
 	defer j.s.Set("taskInProgress", false)
+	// v3：推送期间标记文件活跃，文件管理页禁止删除
+	markFileActive(j.tarFile, "pushing")
+	defer markFileIdle(j.tarFile)
 	const (
 		cReset  = "\u001b[0m"
 		cGreen  = "\u001b[38;2;166;227;161m"
@@ -855,15 +859,18 @@ func startPullWorkers() {
 func executePullJob(j pullJob) error {
 	ctx, cancel := context.WithTimeout(context.Background(), skopeoTimeout)
 	defer cancel()
+	if err := os.MkdirAll(filepath.Dir(j.saveTo), 0o755); err != nil {
+		return err
+	}
+	// v3：导出期间标记文件活跃（pulling），禁止误删
+	markFileActive(j.saveTo, "pulling")
+	defer markFileIdle(j.saveTo)
 	cmd := exec.CommandContext(ctx, "skopeo", "copy", "--src-tls-verify=false", "--dest-tls-verify=false", "docker://"+j.src, "docker-archive:"+j.saveTo)
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("skopeo pull failed: %s", strings.TrimSpace(stderr.String()))
-	}
-	if err := os.MkdirAll(filepath.Dir(j.saveTo), 0o755); err != nil {
-		return err
 	}
 	return nil
 }

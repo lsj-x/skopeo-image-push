@@ -9,6 +9,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -39,6 +40,7 @@ func newTestRouter(t *testing.T) *gin.Engine {
 	r := gin.New()
 	registerUploadRoutes(r.Group(""))
 	r.GET("/api/files", apiFilesHandler)
+	r.DELETE("/api/files", apiDeleteFilesHandler)
 	r.GET("/api/status", apiStatusHandler)
 	return r
 }
@@ -693,6 +695,83 @@ func TestUploadConcurrencyLimit(t *testing.T) {
 
 	if w := doChunk(t, r, name, 0, content, hashHex(content)); w.Code != http.StatusOK {
 		t.Fatalf("释放后 chunk 应 200，实际 %d %s", w.Code, w.Body.String())
+	}
+}
+
+// 15. DELETE /api/files：活跃文件拦截 / 单个删除 / 全部跳过活跃
+func TestApiDeleteFiles(t *testing.T) {
+	r := newTestRouter(t)
+
+	idle := localRepoPath("idle.tar")
+	_ = os.MkdirAll(localRepoDir, 0o755)
+	if err := os.WriteFile(idle, []byte("idle"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	active := downloadTaskPath("t-active", "busy.tar")
+	_ = os.MkdirAll(filepath.Dir(active), 0o755)
+	if err := os.WriteFile(active, []byte("busy"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	markFileActive(active, "pulling")
+	defer markFileIdle(active)
+
+	// 列表应带活跃状态
+	var listed []fileEntry
+	req := httptest.NewRequest(http.MethodGet, "/api/files", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if err := json.Unmarshal(w.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("解析 /api/files 失败: %v", err)
+	}
+	foundActive := false
+	for _, f := range listed {
+		if filepath.Base(f.FilePath) == "busy.tar" {
+			foundActive = true
+			if f.Status != "pulling" {
+				t.Fatalf("活跃文件状态应为 pulling，实际 %s", f.Status)
+			}
+		}
+	}
+	if !foundActive {
+		t.Fatalf("列表应包含活跃文件 busy.tar: %v", listed)
+	}
+
+	// 单删活跃文件 → 403
+	req = httptest.NewRequest(http.MethodDelete, "/api/files?path="+url.QueryEscape(active), nil)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("删除活跃文件应 403，实际 %d %s", w.Code, w.Body.String())
+	}
+	if _, err := os.Stat(active); err != nil {
+		t.Fatalf("活跃文件不应被删除: %v", err)
+	}
+
+	// 单删空闲文件 → 200 且文件消失
+	req = httptest.NewRequest(http.MethodDelete, "/api/files?path="+url.QueryEscape(idle), nil)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("删除空闲文件应 200，实际 %d %s", w.Code, w.Body.String())
+	}
+	if _, err := os.Stat(idle); !os.IsNotExist(err) {
+		t.Fatalf("空闲文件应已删除, err=%v", err)
+	}
+
+	// 清空：跳过 1 个活跃文件
+	req = httptest.NewRequest(http.MethodDelete, "/api/files?all=true", nil)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("清空应 200，实际 %d %s", w.Code, w.Body.String())
+	}
+	var resp map[string]any
+	_ = json.Unmarshal(w.Body.Bytes(), &resp)
+	if int(resp["skipped"].(float64)) != 1 {
+		t.Fatalf("清空应跳过 1 个活跃文件，实际 %v", resp)
+	}
+	if _, err := os.Stat(active); err != nil {
+		t.Fatalf("清空不应删除活跃文件: %v", err)
 	}
 }
 

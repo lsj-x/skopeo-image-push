@@ -1593,33 +1593,55 @@
     }
 
     function statusText(s) {
-      return ({ ready: '已完成', completing: '校验中', failed: '校验失败' })[s] || s || '-';
+      return ({
+        ready: '已完成', completing: '校验中', failed: '校验失败',
+        local: '本地文件', done: '已完成',
+        uploading: '📤 上传中…', downloading: '⬇️ 下载中…', pulling: '📦 导出中…', pushing: '🚀 推送中…',
+        idle: '空闲'
+      })[s] || s || '-';
     }
 
+    // v3：活跃状态集合——这些状态下禁止删除
+    const ACTIVE_STATUS = new Set(['uploading', 'downloading', 'pulling', 'pushing', 'completing']);
+
+    // v3：清空全部空闲文件（后端跳过活跃文件）
     async function deleteFile() {
-      if (!await showConfirm('确认清空所有文件？此操作不可恢复。')) return;
-      axios.delete('/images?all=true').then(response => {
+      if (!await showConfirm('确认清空所有空闲文件？正在上传/推送/导出的文件会自动跳过。')) return;
+      axios.delete('/api/files?all=true').then(response => {
+        const d = response.data || {};
         getData();
-        showAlert('已清空所有文件！');
+        showAlert(`清理完成，已跳过 ${d.skipped || 0} 个正在使用中的文件。`);
       }).catch(error => {
         showAlert('清空失败，请重试！');
       });
     }
 
-    async function deleteOne(name) {
-      if (!await showConfirm('确认删除镜像包「' + name + '」？此操作不可恢复。')) return;
-      axios.delete('/images?name=' + encodeURIComponent(name)).then(() => {
+    // v3：删除单个文件（按 filePath 精确删除，活跃文件被后端拦截）
+    async function deleteOne(filePath, name) {
+      if (!await showConfirm('确认删除「' + name + '」？此操作不可恢复。')) return;
+      axios.delete('/api/files?path=' + encodeURIComponent(filePath)).then(() => {
         getData();
-      }).catch(() => showAlert('删除失败，请重试！'));
+      }).catch(error => {
+        const status = error.response && error.response.status;
+        if (status === 404) {
+          showAlert('该文件已被其他用户删除，列表已刷新');
+          getData();
+        } else if (status === 403) {
+          showAlert((error.response.data && error.response.data.error) || '文件正在使用中，暂不能删除');
+          getData();
+        } else {
+          showAlert('删除失败，请重试！');
+        }
+      });
     }
 
     async function batchDelete() {
-      const checked = [...document.querySelectorAll('#recordTable tbody input[data-name]')];
-      if (checked.length === 0) { showAlert('请先勾选要删除的镜像包'); return; }
+      const checked = [...document.querySelectorAll('#recordTable tbody input[data-path]')];
+      if (checked.length === 0) { showAlert('请先勾选要删除的文件'); return; }
       if (!await showConfirm('确认删除选中的 ' + checked.length + ' 个文件？此操作不可恢复。')) return;
       let pending = checked.length;
       checked.forEach(cb => {
-        axios.delete('/images?name=' + encodeURIComponent(cb.dataset.name)).then(() => {
+        axios.delete('/api/files?path=' + encodeURIComponent(cb.dataset.path)).then(() => {
         }).catch(() => {}).finally(() => {
           pending--;
           if (pending === 0) { getData(); }
@@ -1628,7 +1650,7 @@
     }
 
     function toggleSelectAll(el) {
-      document.querySelectorAll('#recordTable tbody input[data-name]').forEach(cb => cb.checked = el.checked);
+      document.querySelectorAll('#recordTable tbody input[data-path]').forEach(cb => cb.checked = el.checked);
     }
 
     // ===== 分页状态 =====
@@ -1694,15 +1716,19 @@
           const badge = status === 'ready' ? 'text-green-600' : (status === 'failed' ? 'text-red-600' : 'text-yellow-600');
           const sourceTag = source === 'local' ? 'text-green-600' : (source === 'download' ? 'text-purple-600' : 'text-blue-600');
           const sourceLabel = source === 'local' ? '[服务器本地]' : (source === 'download' ? '[镜像下载]' : '[网页上传]');
+          const active = ACTIVE_STATUS.has(status);
+          const actionHtml = active
+            ? `<span class="text-xs text-gray-400" title="正在使用中，暂不能删除">${statusText(status)}</span>`
+            : `<button type="button" class="btn btn-red text-xs py-1 px-3" onclick="deleteOne('${address.replace(/'/g, "\\'")}', '${name.replace(/'/g, "\\'")}')">删除</button>`;
           row.innerHTML = `
-            <td><input type="checkbox" data-name="${name}"></td>
+            <td><input type="checkbox" data-path="${address}" data-name="${name}" ${active ? 'disabled' : ''}></td>
             <td class="font-medium">${name}</td>
             <td class="text-sm ${sourceTag}">${sourceLabel}</td>
             <td class="text-gray-500 font-mono text-xs">${address}</td>
             <td class="text-gray-600 text-sm">${fmtSize(size)}</td>
             <td class="text-sm ${badge}">${statusText(status)}</td>
             <td class="text-gray-500 text-sm">${fmtTime(mtime)}</td>
-            <td class="text-center"><button type="button" class="btn btn-red text-xs py-1 px-3" onclick="deleteOne('${name.replace(/'/g, "\\'")}')">删除</button></td>`;
+            <td class="text-center">${actionHtml}</td>`;
           tableBody.appendChild(row);
         });
       }

@@ -345,6 +345,7 @@ func uploadInitHandler(c *gin.Context) {
 	}
 
 	log.Infof("上传初始化: task=%s %s size=%d chunks=%d chunkSize=%d", taskID, name, req.Size, total, uploadChunkSize)
+	markFileActive(taskFinalPath(taskID, name), "uploading")
 	c.JSON(http.StatusOK, gin.H{
 		"ok":          true,
 		"taskId":      taskID,
@@ -730,6 +731,7 @@ func finishVerify(taskID string, name string, sum string, ok bool, cause error) 
 	}
 	_ = writeImageRecord(rec)
 	removeTaskFiles(taskID, name)
+	markFileIdle(taskFinalPath(taskID, name))
 }
 
 // ======================= cancel =======================
@@ -750,6 +752,7 @@ func uploadCancelHandler(c *gin.Context) {
 			_ = os.Remove(taskFinalPath(taskID, name))
 		}
 		removeTaskFiles(taskID, name)
+		markFileIdle(taskFinalPath(taskID, name))
 	}
 	log.Infof("上传已取消: %s", name)
 	c.JSON(http.StatusOK, gin.H{"ok": true})

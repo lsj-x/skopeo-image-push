@@ -131,10 +131,16 @@ func listFilesFlattened() []fileEntry {
 		}
 	}
 
+	// v3：用活跃注册表覆盖状态（uploading/downloading/pulling/pushing）
+	for i := range out {
+		if st, ok := fileActiveStatus(out[i].FilePath); ok {
+			out[i].Status = st
+		}
+	}
+
 	sort.Slice(out, func(i, j int) bool { return out[i].ModifyTime > out[j].ModifyTime })
 	return out
 }
-
 // GET /api/files -> 全局拍平文件列表（v3）
 func apiFilesHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, listFilesFlattened())

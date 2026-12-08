@@ -58,6 +58,7 @@ func gcOnce(maxIdle time.Duration, now time.Time) int {
 			_ = os.Remove(taskFinalPath(tid, name))
 			_ = os.Remove(taskStatePath(tid, name))
 			_ = os.Remove(taskBitmapPath(tid, name))
+			markFileIdle(taskFinalPath(tid, name))
 			log.Infof("GC: 清理闲置上传 task=%s %s（最后活动 %s）", tid, name, st.LastActivity)
 			removed++
 		}
