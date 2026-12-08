@@ -545,6 +545,10 @@
           <input type="text" id="fileSearch" class="input px-3 py-2 border rounded text-sm w-full max-w-md" placeholder="搜索镜像包文件名…" oninput="debounceSearch()" />
           <button type="button" onclick="refreshFiles(this)" class="btn btn-ghost" title="重新拉取服务器文件列表">刷新</button>
         </div>
+        <div id="fileDownloadBar" class="mb-3 flex items-center gap-2" style="display:none;">
+          <span id="fileDownloadProgress" class="text-sm text-gray-600"></span>
+          <button type="button" id="fileDownloadCancelBtn" class="btn btn-danger text-xs py-1 px-3" onclick="cancelFileDownload()">取消下载</button>
+        </div>
         <div class="card overflow-hidden">
           <table class="table" id="recordTable">
             <thead>
@@ -2329,43 +2333,56 @@
       }
     }
 
-    // v3.1：下载带页面内进度 + 可取消（fetch 流式 + AbortController）
-    // 优先 File System Access API（Chrome/Edge + 安全上下文）：弹"选择保存位置"对话框，
-    // 边下边写磁盘不占内存；不支持的环境回退为内存 blob 下载
-    let pullDownloadAbort = null;
+    // ======================= v3.1：通用流式下载（页面内进度 + 网速 + 可取消） =======================
+    // File System Access API 优先（Chrome/Edge + 安全上下文）：弹"选择保存位置"对话框，
+    // 边下边写磁盘不占内存；不支持的环境回退为内存 blob 下载。
+    // 镜像下载页与文件管理共用此核心。
+    const downloadAborts = { pull: null, file: null };
 
     function fmtMB(n) { return (n / 1048576).toFixed(1) + 'MB'; }
 
-    async function downloadPullFile() {
-      if (!pullTaskId) return;
-      const btn = document.querySelector('button[onclick*="downloadPullFile"]');
-      const cancelBtn = document.getElementById('pullDownloadCancelBtn');
-      const prog = document.getElementById('pullDownloadProgress');
+    // url: 下载地址；name: 建议文件名；ui: {btn, cancelBtn, prog}；key: 'pull' | 'file'
+    async function runStreamDownload(url, name, ui, key) {
+      const { btn, cancelBtn, prog } = ui || {};
       if (btn) btn.disabled = true;
-      if (cancelBtn) cancelBtn.style.display = '';
       if (prog) { prog.style.display = ''; prog.textContent = '准备下载…'; }
 
+      // 回退：无 File System Access API 的环境（Firefox/Safari/局域网 http）
+      // 直接走浏览器原生下载（边下边写磁盘、不占内存，进度看浏览器下载面板，页面上不可取消）
+      if (!window.showSaveFilePicker) {
+        const t = authToken();
+        const sep = url.includes('?') ? '&' : '?';
+        const a = document.createElement('a');
+        a.href = url + (t ? sep + 'token=' + encodeURIComponent(t) : '');
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        if (prog) prog.textContent = '已开始下载（进度见浏览器下载面板）';
+        if (btn) btn.disabled = false;
+        return;
+      }
+
+      if (cancelBtn) cancelBtn.style.display = '';
       const ac = new AbortController();
-      pullDownloadAbort = ac;
+      downloadAborts[key] = ac;
       let writable = null;
       let received = 0;
       try {
         // 先弹保存位置对话框（必须在点击手势内立即调用）
-        if (window.showSaveFilePicker) {
-          try {
-            const handle = await window.showSaveFilePicker({ suggestedName: pullFileName || 'image.tar' });
-            writable = await handle.createWritable();
-          } catch (e) {
-            if (e && e.name === 'AbortError') {
-              if (prog) prog.textContent = '已取消下载';
-              return;
-            }
-            throw e;
+        try {
+          const handle = await window.showSaveFilePicker({ suggestedName: name });
+          writable = await handle.createWritable();
+        } catch (e) {
+          if (e && e.name === 'AbortError') {
+            if (prog) prog.textContent = '已取消下载';
+            return;
           }
+          throw e;
         }
         const t = authToken();
         const headers = t ? { 'X-Admin-Token': t } : {};
-        const resp = await fetch(BASE_PATH + '/api/pull/' + encodeURIComponent(pullTaskId) + '/file', { signal: ac.signal, headers });
+        const resp = await fetch(url, { signal: ac.signal, headers });
         if (resp.status === 401) {
           authed = false; updateAuthStatus();
           openLoginModal('访问被拒绝：令牌缺失或错误，请重新登录');
@@ -2379,18 +2396,13 @@
         }
         const total = parseInt(resp.headers.get('Content-Length') || '0', 10);
         const reader = resp.body.getReader();
-        const chunks = [];
         let winStart = Date.now();
         let winBytes = 0;
         let speedBps = 0;
         for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
-          if (writable) {
-            await writable.write(value); // 边下边写磁盘，不占内存
-          } else {
-            chunks.push(value);
-          }
+          await writable.write(value); // 边下边写磁盘，不占内存
           received += value.length;
           const now = Date.now();
           const dt = (now - winStart) / 1000;
@@ -2407,22 +2419,9 @@
               : '下载中… ' + fmtMB(received) + speedTxt;
           }
         }
-        if (writable) {
-          await writable.close();
-          writable = null;
-          if (prog) prog.textContent = '下载完成';
-        } else {
-          const blob = new Blob(chunks, { type: 'application/octet-stream' });
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = pullFileName || 'image.tar';
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
-          setTimeout(() => URL.revokeObjectURL(url), 5000);
-          if (prog) prog.textContent = '下载完成';
-        }
+        await writable.close();
+        writable = null;
+        if (prog) prog.textContent = '下载完成';
       } catch (err) {
         if (err && err.name === 'AbortError') {
           if (prog) prog.textContent = '已取消下载';
@@ -2440,14 +2439,43 @@
           writable = null;
         }
       } finally {
-        pullDownloadAbort = null;
+        downloadAborts[key] = null;
         if (btn) btn.disabled = false;
         if (cancelBtn) cancelBtn.style.display = 'none';
       }
     }
 
+    // 镜像下载页：下载导出 tar 包
+    async function downloadPullFile() {
+      if (!pullTaskId) return;
+      const url = BASE_PATH + '/api/pull/' + encodeURIComponent(pullTaskId) + '/file';
+      await runStreamDownload(url, pullFileName || 'image.tar', {
+        btn: document.querySelector('button[onclick*="downloadPullFile"]'),
+        cancelBtn: document.getElementById('pullDownloadCancelBtn'),
+        prog: document.getElementById('pullDownloadProgress')
+      }, 'pull');
+    }
+
     function cancelPullDownload() {
-      if (pullDownloadAbort) pullDownloadAbort.abort();
+      if (downloadAborts.pull) downloadAborts.pull.abort();
+    }
+
+    // 文件管理：下载任意三轨存储区文件（与镜像下载同一套核心）
+    async function downloadFile(btn, path, name) {
+      const bar = document.getElementById('fileDownloadBar');
+      if (bar) bar.style.display = '';
+      const url = BASE_PATH + '/api/files/download?path=' + encodeURIComponent(path);
+      await runStreamDownload(url, name, {
+        btn: btn,
+        cancelBtn: document.getElementById('fileDownloadCancelBtn'),
+        prog: document.getElementById('fileDownloadProgress')
+      }, 'file');
+      // 结束后状态栏保留几秒再收起
+      setTimeout(() => { if (bar) bar.style.display = 'none'; }, 4000);
+    }
+
+    function cancelFileDownload() {
+      if (downloadAborts.file) downloadAborts.file.abort();
     }
 
     function getData() {
