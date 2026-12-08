@@ -238,6 +238,17 @@
     <!-- ======================= 右侧主内容 ======================= -->
     <main class="main">
 
+      <!-- v3：四维队列实时状态看板 -->
+      <div class="card card-pad mb-4" id="queueBoard">
+        <div class="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-gray-700">
+          <span class="font-semibold">系统负载</span>
+          <span>📥 上传队列：<b id="qUpload">- / -</b></span>
+          <span>🚀 推送队列：<b id="qPush">- / -</b></span>
+          <span>📦 导出队列：<b id="qPull">- / -</b></span>
+          <span>⬇️ 下载队列：<b id="qDownload">- / -</b></span>
+        </div>
+      </div>
+
       <!-- ========== 镜像上传 ========== -->
       <section id="page-upload" class="page active">
         <div class="page-title">镜像上传</div>
@@ -329,7 +340,7 @@
                 </div>
               </div>
               <div class="flex gap-3 mt-2">
-                <button type="button" onclick="uploadImage()" class="btn btn-primary flex-1">上传镜像包</button>
+                <button type="button" id="pushButton" onclick="uploadImage()" class="btn btn-primary flex-1">上传镜像包</button>
                 <button type="button" onclick="saveSettings()" class="btn btn-ghost">保存配置</button>
               </div>
             </div>
@@ -614,8 +625,29 @@
       connectTerminal(); // 建立终端连接（带已存令牌）
       updateAuthStatus();
       getData(); // 探测鉴权状态
+      pollStatus(); // v3：启动四维队列状态看板轮询
+      setInterval(pollStatus, 3000);
       resizeTerminal();
     };
+
+    // v3：四维队列状态看板——轮询 /api/status 刷新，队列满时置灰推送按钮
+    function pollStatus() {
+      axios.get('/api/status').then(res => {
+        const s = res.data || {};
+        const fmt = d => `${(d && d.inProgress) || 0} 个进行中 / ${(d && d.waiting) || 0} 个等待中`;
+        const setText = (id, d) => { const el = document.getElementById(id); if (el) el.textContent = fmt(d); };
+        setText('qUpload', s.upload);
+        setText('qPush', s.push);
+        setText('qPull', s.pull);
+        setText('qDownload', s.download);
+        const pb = document.getElementById('pushButton');
+        if (pb) {
+          const full = s.push && s.push.limit > 0 && (s.push.inProgress + s.push.waiting) >= s.push.limit * 2;
+          pb.disabled = !!full;
+          pb.title = full ? '推送队列已满，请稍候再试' : '';
+        }
+      }).catch(() => {});
+    }
 
     // ===== 页面内自定义弹窗（替代原生 alert/confirm/prompt）=====
     // 返回 Promise：alert→undefined；confirm→true/false；prompt→输入串或 null（取消/X/Esc）

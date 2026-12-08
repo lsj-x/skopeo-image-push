@@ -39,6 +39,7 @@ func newTestRouter(t *testing.T) *gin.Engine {
 	r := gin.New()
 	registerUploadRoutes(r.Group(""))
 	r.GET("/api/files", apiFilesHandler)
+	r.GET("/api/status", apiStatusHandler)
 	return r
 }
 
@@ -445,6 +446,10 @@ func TestGC(t *testing.T) {
 
 // 9. 并发：多个不同文件同时 init/chunk/complete 互不串扰
 func TestConcurrentUploads(t *testing.T) {
+	// 本测试验证多文件互不串扰，需要放开分片并发上限（默认 3 会触发 429）
+	oldSlots := uploadSlots
+	uploadSlots = make(chan struct{}, 128)
+	defer func() { uploadSlots = oldSlots }()
 	r := newTestRouter(t)
 	type job struct {
 		name    string
@@ -632,7 +637,66 @@ func TestApiFilesFlattened(t *testing.T) {
 	}
 }
 
-// 12. BASE_PATH 规整
+// 12. GET /api/status：四维队列实时状态
+func TestApiStatus(t *testing.T) {
+	r := newTestRouter(t)
+	req := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /api/status 应 200，实际 %d", w.Code)
+	}
+	var body map[string]any
+	_ = json.Unmarshal(w.Body.Bytes(), &body)
+	uploadMap, ok := body["upload"].(map[string]any)
+	if !ok {
+		t.Fatalf("api/status 应返回 upload 维度: %v", body)
+	}
+	if got := int(uploadMap["inProgress"].(float64)); got != 0 {
+		t.Fatalf("初始 upload inProgress 应为 0，实际 %v", got)
+	}
+	if got := int(uploadMap["waiting"].(float64)); got != 0 {
+		t.Fatalf("初始 upload waiting 应为 0，实际 %v", got)
+	}
+	if got := int(uploadMap["limit"].(float64)); got != maxUploadConcurrency {
+		t.Fatalf("upload limit 应为 %d，实际 %v", maxUploadConcurrency, got)
+	}
+	pushMap, ok := body["push"].(map[string]any)
+	if !ok || int(pushMap["inProgress"].(float64)) != 0 {
+		t.Fatalf("api/status push 维度异常: %v", body)
+	}
+	pullMap, ok := body["pull"].(map[string]any)
+	if !ok || int(pullMap["inProgress"].(float64)) != 0 {
+		t.Fatalf("api/status pull 维度异常: %v", body)
+	}
+	dlMap, ok := body["download"].(map[string]any)
+	if !ok || int(dlMap["inProgress"].(float64)) != 0 {
+		t.Fatalf("api/status download 维度异常: %v", body)
+	}
+}
+
+// 13. 上传并发超限 → chunk 返回 429，释放后恢复
+func TestUploadConcurrencyLimit(t *testing.T) {
+	r := newTestRouter(t)
+	content := []byte("concurrency limit test content")
+	name := "conlimit.tar"
+	mustInit(t, r, name, int64(len(content)))
+	uploadSlots = make(chan struct{}, 1) // 本次测试独立并发位：1
+	defer func() { uploadSlots = make(chan struct{}, maxUploadConcurrency) }()
+
+	// 占用唯一并发位（模拟进行中的上传流）
+	uploadSlots <- struct{}{}
+	if w := doChunk(t, r, name, 0, content, hashHex(content)); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("并发超限应 429，实际 %d %s", w.Code, w.Body.String())
+	}
+	<-uploadSlots // 释放
+
+	if w := doChunk(t, r, name, 0, content, hashHex(content)); w.Code != http.StatusOK {
+		t.Fatalf("释放后 chunk 应 200，实际 %d %s", w.Code, w.Body.String())
+	}
+}
+
+// 14. BASE_PATH 规整
 func TestNormalizeBasePath(t *testing.T) {
 	cases := map[string]string{
 		"":           "",

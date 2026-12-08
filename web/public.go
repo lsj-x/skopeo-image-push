@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -34,7 +35,48 @@ var (
 	keepUploads = os.Getenv("KEEP_UPLOADS") == "true"
 	// skopeoTimeout 单条 skopeo 命令的最长执行时间，防止 skopeo 卡死导致 handler 永久挂起
 	skopeoTimeout = envDuration("SKOPEO_TIMEOUT", 1*time.Hour)
+
+	// v3：四维并发限流配置（全部可通过环境变量覆盖）
+	maxUploadConcurrency   = envInt("MAX_UPLOAD_CONCURRENCY", 3)
+	maxPushConcurrency     = envInt("MAX_PUSH_CONCURRENCY", 2)
+	maxPullConcurrency     = envInt("MAX_PULL_CONCURRENCY", 2)
+	maxDownloadConcurrency = envInt("MAX_DOWNLOAD_CONCURRENCY", 3)
+
+	// v3：推送任务 worker 池（上限 MAX_PUSH_CONCURRENCY）
+	pushJobs     = make(chan pushJob, 64)
+	pushRunning int32
+	// v3：导出（拉镜像到本地）任务 worker 池（上限 MAX_PULL_CONCURRENCY）
+	pullJobs     = make(chan pullJob, 64)
+	pullRunning int32
+
+	// v3：上传分片并发限制（每个 /api/upload/chunk 请求占用一个并发位）
+	uploadSlots = make(chan struct{}, maxUploadConcurrency)
+
+	// v3：浏览器文件下载流并发限制
+	downloadSlots  = make(chan struct{}, envInt("MAX_DOWNLOAD_CONCURRENCY", 3))
+	downloadRunning int32
 )
+
+// pushJob 推送任务：交给 worker 池执行（受 MAX_PUSH_CONCURRENCY 限流）。
+type pushJob struct {
+	s           *melody.Session
+	tarFile     string
+	dest        string
+	tlsVerify   string
+	username    string
+	password    string
+	deleteAfter bool
+}
+
+// pullJob 导出任务：拉取镜像到本地下载区（受 MAX_PULL_CONCURRENCY 限流）。
+type pullJob struct {
+	taskID   string
+	tarFile  string
+	src      string
+	saveTo   string
+	username string
+	password string
+}
 
 func envDuration(key string, def time.Duration) time.Duration {
 	if v := os.Getenv(key); v != "" {
@@ -107,6 +149,7 @@ func Server(port string) {
 		api.GET("/api/usage", apiUsageHandler) // 上传目录磁盘占用统计
 		api.POST("/api/registry-test", registryTestHandler)         // 测试仓库连通性
 		api.POST("/api/registry-auth-test", registryAuthTestHandler) // 测试账号登录
+		api.GET("/api/status", apiStatusHandler) // v3：四维队列实时状态
 
 		// WebSocket 路由
 		m := melody.New() // melody用于实现WebSocket功能
@@ -130,7 +173,41 @@ func Server(port string) {
 		})
 	}
 	startGCLoop()
+	go startPushWorkers()
+	go startPullWorkers()
 	r.Run(":" + port)
+}
+
+// acquireUploadSlot 获取上传分片并发位；超过 MAX_UPLOAD_CONCURRENCY 时返回 false（由调用方 429）。
+func acquireUploadSlot() bool {
+	select {
+	case uploadSlots <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+// releaseUploadSlot 释放一次上传分片并发位。
+func releaseUploadSlot() {
+	<-uploadSlots
+}
+
+// acquireDownloadSlot 获取浏览器下载流并发位；超过 MAX_DOWNLOAD_CONCURRENCY 时返回 false（由调用方 429）。
+func acquireDownloadSlot() bool {
+	select {
+	case downloadSlots <- struct{}{}:
+		atomic.AddInt32(&downloadRunning, 1)
+		return true
+	default:
+		return false
+	}
+}
+
+// releaseDownloadSlot 释放一次浏览器下载流并发位。
+func releaseDownloadSlot() {
+	<-downloadSlots
+	atomic.AddInt32(&downloadRunning, -1)
 }
 
 // GET /api/usage -> 当前上传目录占用统计（文件数 + 总大小）
@@ -175,6 +252,29 @@ func collectUsageFiles(dir string, fn func(string)) {
 		}
 		fn(filepath.Join(dir, e.Name()))
 	}
+}
+
+// queueStatus 单个队列的进行中/等待数/上限。
+type queueStatus struct {
+	InProgress int `json:"inProgress"`
+	Waiting    int `json:"waiting"`
+	Limit      int `json:"limit"`
+}
+
+// apiStatusHandler 返回四维队列（上传/推送/导出/下载）的实时状态。
+// 超限强推时由限流层直接 429，此处仅上报各队列实时数据。
+func apiStatusHandler(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{
+		"ok":     true,
+		"upload": queueStatus{InProgress: len(uploadSlots), Waiting: 0, Limit: maxUploadConcurrency},
+		"push":   queueStatus{InProgress: int(atomic.LoadInt32(&pushRunning)), Waiting: len(pushJobs), Limit: maxPushConcurrency},
+		"pull":   queueStatus{InProgress: int(atomic.LoadInt32(&pullRunning)), Waiting: len(pullJobs), Limit: maxPullConcurrency},
+		"download": queueStatus{
+			InProgress: int(atomic.LoadInt32(&downloadRunning)),
+			Waiting:    0,
+			Limit:      maxDownloadConcurrency,
+		},
+	})
 }
 
 // ======================= 对标 skopeo 的 REST API =======================
@@ -654,71 +754,22 @@ func handleCommand(s *melody.Session, command string) error {
 		log.Infof("离线镜像包: %s\n", tarFile)
 		log.Infof("目标镜像: %s/%s/%s:%s\n", registry, prefix, image, tag)
 
-		// 构造 skopeo copy 命令（服务端容器内调用，替代手写推送逻辑）
-		// skipSSL 勾选时 --dest-tls-verify=false：视为不安全仓库，跳过证书校验，
-		// 对 HTTP 明文 / 自签证书仓库均适用
+		// v3：构造 skopeo copy 参数（保留 skipSSL / 密码脱敏所需信息），
+		// 统一由推送 worker 池执行（上限 MAX_PUSH_CONCURRENCY，超出进入队列等待）
 		tlsVerify := "true"
 		if skipSSL == "true" {
 			tlsVerify = "false"
 		}
 		dest := fmt.Sprintf("docker://%s/%s/%s:%s", registry, prefix, image, tag)
-		skopeoArgs := []string{
-			"copy",
-			"--dest-tls-verify=" + tlsVerify,
-			"--dest-creds", username + ":" + password,
-			"docker-archive:" + tarFile,
-			dest,
+		pushJobs <- pushJob{
+			s:           s,
+			tarFile:     tarFile,
+			dest:        dest,
+			tlsVerify:   tlsVerify,
+			username:    username,
+			password:    password,
+			deleteAfter: deleteAfter,
 		}
-		// 带超时 context 创建命令（防止 skopeo 卡死永久阻塞），并记入会话供 exit 终止
-		ctx, cancel := context.WithTimeout(context.Background(), skopeoTimeout)
-		pushCmd := exec.CommandContext(ctx, "skopeo", skopeoArgs...)
-		s.Set("currentTask", &pushTask{cmd: pushCmd, cancel: cancel})
-		go func() {
-			defer cancel()
-			defer s.Set("currentTask", nil)
-			s.Set("taskInProgress", true)
-			defer s.Set("taskInProgress", false)
-			// 执行前：打印完整命令参数，方便定位（带 ANSI 彩色）
-			const (
-				cReset  = "\u001b[0m"
-				cGreen  = "\u001b[38;2;166;227;161m"
-				cBlue   = "\u001b[38;2;137;180;250m"
-				cYellow = "\u001b[38;2;249;226;175m"
-				cRed    = "\u001b[38;2;243;139;168m"
-			)
-			s.Write([]byte(cGreen + "[推送前] 执行命令:" + cReset + "\n"))
-			// 打印完整 skopeo 命令（密码脱敏），方便直接复现
-			displayArgs := append([]string{"skopeo"}, skopeoArgs...)
-			for i, a := range displayArgs {
-				if a == username+":"+password {
-					displayArgs[i] = username + ":****"
-				}
-			}
-			s.Write([]byte("  $ " + strings.Join(displayArgs, " ") + "\n"))
-			s.Write([]byte(cBlue + "[推送中] skopeo 正在复制镜像层..." + cReset + "\n"))
-			if err := executeDockerTarPush(s, pushCmd, password); err != nil {
-				switch {
-				case ctx.Err() == context.DeadlineExceeded:
-					s.Write([]byte("\n" + cRed + "[超时] skopeo 执行超过上限（" + skopeoTimeout.String() + "），任务已终止，可用 SKOPEO_TIMEOUT 环境变量调整" + cReset + "\n"))
-				case ctx.Err() == context.Canceled:
-					s.Write([]byte("\n" + cYellow + "[已终止] 推送任务已被手动终止（exit）" + cReset + "\n"))
-				default:
-					// 失败：打印错误（红色高亮）
-					s.Write([]byte("\n" + cRed + "[失败] 推送失败: " + cReset + err.Error() + "\n"))
-				}
-			} else {
-				s.Write([]byte("\n" + cGreen + "[成功] 镜像已推送到 " + cReset + dest + "\n"))
-				// 推送成功后自动清理镜像包（由 deleteAfter 勾选控制；KEEP_UPLOADS=true 可全局关闭）；失败时保留，方便重试
-				if deleteAfter && !keepUploads {
-					if rmErr := os.Remove(tarFile); rmErr == nil {
-						removeImageRecord(archiveName)
-						s.Write([]byte("[清理] 已自动删除镜像包: " + tarFile + "\n"))
-					} else {
-						s.Write([]byte("[清理] 自动删除镜像包失败: " + rmErr.Error() + "\n"))
-					}
-				}
-			}
-		}()
 		return s.Write([]byte("推送中\n"))
 	case "ls":
 		return s.Write([]byte(listFiles(tasksRoot)))
@@ -729,6 +780,92 @@ func handleCommand(s *melody.Session, command string) error {
 		// TODO后续支持自定义的代码执行
 		// return executeDockerTarPush(s, parts) // 将参数传递给执行函数
 	}
+}
+
+// startPushWorkers 启动推送 worker 池：并发上限 MAX_PUSH_CONCURRENCY。
+func startPushWorkers() {
+	for i := 0; i < maxPushConcurrency; i++ {
+		go func() {
+			for j := range pushJobs {
+				atomic.AddInt32(&pushRunning, 1)
+				executePushJob(j)
+			}
+		}()
+	}
+}
+
+// executePushJob 由推送 worker 执行一次 skopeo copy；job 内含 session 用于回写日志。
+// 该函数同步阻塞直到推送结束，确保同一 worker 同时只跑一个任务（真正的并发上限）。
+func executePushJob(j pushJob) {
+	ctx, cancel := context.WithTimeout(context.Background(), skopeoTimeout)
+	defer cancel()
+	pushCmd := exec.CommandContext(ctx, "skopeo", "copy", "--dest-tls-verify="+j.tlsVerify, "--dest-creds", j.username+":"+j.password, "docker-archive:"+j.tarFile, j.dest)
+	j.s.Set("currentTask", &pushTask{cmd: pushCmd, cancel: cancel})
+	defer j.s.Set("currentTask", nil)
+	j.s.Set("taskInProgress", true)
+	defer j.s.Set("taskInProgress", false)
+	const (
+		cReset  = "\u001b[0m"
+		cGreen  = "\u001b[38;2;166;227;161m"
+		cBlue   = "\u001b[38;2;137;180;250m"
+		cYellow = "\u001b[38;2;249;226;175m"
+		cRed    = "\u001b[38;2;243;139;168m"
+	)
+	j.s.Write([]byte(cGreen + "[推送前] 执行命令:" + cReset + "\n"))
+	displayArgs := []string{"skopeo", "copy", "--dest-tls-verify=" + j.tlsVerify, "--dest-creds", j.username + ":****", "docker-archive:" + j.tarFile, j.dest}
+	j.s.Write([]byte("  $ " + strings.Join(displayArgs, " ") + "\n"))
+	j.s.Write([]byte(cBlue + "[推送中] skopeo 正在复制镜像层..." + cReset + "\n"))
+	if err := executeDockerTarPush(j.s, pushCmd, j.password); err != nil {
+		switch {
+		case ctx.Err() == context.DeadlineExceeded:
+			j.s.Write([]byte("\n" + cRed + "[超时] skopeo 执行超过上限（" + skopeoTimeout.String() + "），任务已终止，可用 SKOPEO_TIMEOUT 环境变量调整" + cReset + "\n"))
+		case ctx.Err() == context.Canceled:
+			j.s.Write([]byte("\n" + cYellow + "[已终止] 推送任务已被手动终止（exit）" + cReset + "\n"))
+		default:
+			j.s.Write([]byte("\n" + cRed + "[失败] 推送失败: " + cReset + err.Error() + "\n"))
+		}
+	} else {
+		j.s.Write([]byte("\n" + cGreen + "[成功] 镜像已推送到 " + cReset + j.dest + "\n"))
+		if j.deleteAfter && !keepUploads {
+			if rmErr := os.Remove(j.tarFile); rmErr == nil {
+				removeImageRecord(filepath.Base(j.tarFile))
+				j.s.Write([]byte("[清理] 已自动删除镜像包: " + j.tarFile + "\n"))
+			} else {
+				j.s.Write([]byte("[清理] 自动删除镜像包失败: " + rmErr.Error() + "\n"))
+			}
+		}
+	}
+	atomic.AddInt32(&pushRunning, -1)
+}
+
+// startPullWorkers 启动导出 worker 池：并发上限 MAX_PULL_CONCURRENCY。
+func startPullWorkers() {
+	for i := 0; i < maxPullConcurrency; i++ {
+		go func() {
+			for j := range pullJobs {
+				atomic.AddInt32(&pullRunning, 1)
+				executePullJob(j)
+				atomic.AddInt32(&pullRunning, -1)
+			}
+		}()
+	}
+}
+
+// executePullJob 执行一次 skopeo copy：源镜像 -> docker-archive 本地 tarball（下载区任务目录）。
+func executePullJob(j pullJob) error {
+	ctx, cancel := context.WithTimeout(context.Background(), skopeoTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "skopeo", "copy", "--src-tls-verify=false", "--dest-tls-verify=false", "docker://"+j.src, "docker-archive:"+j.saveTo)
+	var stdout, stderr strings.Builder
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("skopeo pull failed: %s", strings.TrimSpace(stderr.String()))
+	}
+	if err := os.MkdirAll(filepath.Dir(j.saveTo), 0o755); err != nil {
+		return err
+	}
+	return nil
 }
 
 func help() string {

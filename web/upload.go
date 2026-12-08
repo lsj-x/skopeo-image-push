@@ -371,6 +371,13 @@ var (
 )
 
 func uploadChunkHandler(c *gin.Context) {
+	// v3：上传分片并发限流（上限 MAX_UPLOAD_CONCURRENCY），超限直接 429
+	if !acquireUploadSlot() {
+		c.JSON(http.StatusTooManyRequests, gin.H{"ok": false, "error": "上传并发超限，请稍后重试"})
+		return
+	}
+	defer releaseUploadSlot()
+
 	mr, err := c.Request.MultipartReader()
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "需要 multipart 请求"})
