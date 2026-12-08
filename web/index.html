@@ -689,6 +689,32 @@
       if (page === 'upload' && typeof resizeTerminal === 'function') setTimeout(resizeTerminal, 50);
     }
 
+    // v3.1：VISIBLE_PAGES 环境变量控制左侧功能显示（白名单，未设置=全部显示）
+    async function loadVisiblePages() {
+      let pages = null;
+      try {
+        const resp = await axios.get('/api/pages');
+        pages = resp.data && resp.data.pages;
+      } catch (e) { /* 拉取失败时全部显示（fail-open） */ }
+      if (!pages) return;
+      const order = ['upload', 'manage', 'pull', 'records', 'help'];
+      let firstVisible = null;
+      order.forEach(k => {
+        if (pages[k]) {
+          if (!firstVisible) firstVisible = k;
+          return;
+        }
+        const nav = document.querySelector('.nav-item[data-page="' + k + '"]');
+        if (nav) nav.style.display = 'none';
+        const sec = document.getElementById('page-' + k);
+        if (sec) sec.style.display = 'none';
+      });
+      // 默认落地页（镜像上传）被隐藏时，切到第一个可见页面
+      if (firstVisible && firstVisible !== 'upload') {
+        switchPage(firstVisible, document.querySelector('.nav-item[data-page="' + firstVisible + '"]'));
+      }
+    }
+
     // 页面加载时自动填充表单 + 鉴权探测
     window.onload = function() {
       const map = { repo: 'repo', prefix: 'prefix', username: 'username', password: 'password', imageFile: 'imageFile' };
@@ -703,6 +729,7 @@
       if (dau !== null && document.getElementById('deleteAfterUpload')) document.getElementById('deleteAfterUpload').checked = (dau === 'true');
       // 注入已存令牌到 axios 默认请求头
       applyAuthToken();
+      loadVisiblePages(); // v3.1：按 VISIBLE_PAGES 隐藏导航项
       // 401 统一弹登录框（不再用阻塞 alert）
       axios.interceptors.response.use(r => r, err => {
         if (err.response && err.response.status === 401) {

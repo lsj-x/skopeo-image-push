@@ -60,6 +60,9 @@ var (
 	// v3：浏览器文件下载流并发限制
 	downloadSlots   = make(chan struct{}, envInt("MAX_DOWNLOAD_CONCURRENCY", 3))
 	downloadRunning int32
+
+	// v3.1：VISIBLE_PAGES 控制左侧导航功能显示（逗号分隔白名单，留空=全部显示）
+	visiblePages = parseVisiblePages(os.Getenv("VISIBLE_PAGES"))
 )
 
 // pushJob 推送任务：交给 worker 池执行（受 MAX_PUSH_CONCURRENCY 限流）。
@@ -166,6 +169,37 @@ func redactCommand(msg string) string {
 	return msg
 }
 
+// pageKeys 左侧导航功能固定集合（顺序与前端导航一致）
+var pageKeys = []string{"upload", "manage", "pull", "records", "help"}
+
+// parseVisiblePages 解析 VISIBLE_PAGES 环境变量：逗号分隔白名单，留空=全部显示。
+// 未知 key 忽略，未列出的功能隐藏。
+func parseVisiblePages(v string) map[string]bool {
+	m := make(map[string]bool, len(pageKeys))
+	if strings.TrimSpace(v) == "" {
+		for _, k := range pageKeys {
+			m[k] = true
+		}
+		return m
+	}
+	known := make(map[string]bool, len(pageKeys))
+	for _, k := range pageKeys {
+		known[k] = true
+	}
+	for _, part := range strings.Split(v, ",") {
+		k := strings.ToLower(strings.TrimSpace(part))
+		if known[k] {
+			m[k] = true
+		}
+	}
+	return m
+}
+
+// apiPagesHandler GET /api/pages -> 左侧功能显示开关（v3.1：VISIBLE_PAGES 环境变量控制）
+func apiPagesHandler(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{"ok": true, "pages": visiblePages})
+}
+
 var upgrader = websocket.Upgrader{
 	CheckOrigin: func(r *http.Request) bool {
 		return true // 允许所有来源
@@ -200,6 +234,7 @@ func Server(port string) {
 		api.POST("/api/registry-test", registryTestHandler)          // 测试仓库连通性
 		api.POST("/api/registry-auth-test", registryAuthTestHandler) // 测试账号登录
 		api.GET("/api/status", apiStatusHandler)                     // v3：四维队列实时状态
+		api.GET("/api/pages", apiPagesHandler)                       // v3.1：左侧功能显示开关（VISIBLE_PAGES）
 
 		// v3 镜像下载工作台
 		api.POST("/api/pull", apiPullHandler)                 // 创建导出任务（导出队列限流）

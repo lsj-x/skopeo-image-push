@@ -43,6 +43,7 @@ func newTestRouter(t *testing.T) *gin.Engine {
 	r.GET("/api/files", apiFilesHandler)
 	r.DELETE("/api/files", apiDeleteFilesHandler)
 	r.GET("/api/status", apiStatusHandler)
+	r.GET("/api/pages", apiPagesHandler)
 	r.POST("/api/pull", apiPullHandler)
 	r.GET("/api/pull/:taskId/file", apiPullFileHandler)
 	r.GET("/api/pull/:taskId/log", apiPullLogHandler)
