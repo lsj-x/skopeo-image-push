@@ -355,10 +355,12 @@
                   推送日志
                 </div>
                 <div class="flex gap-2">
+                  <button type="button" onclick="cancelActiveTask()" class="btn btn-danger" style="font-size:11px; padding:3px 8px;" title="取消当前任务标签页对应的推送">取消任务</button>
                   <button type="button" onclick="downloadTerminalLog()" class="btn btn-ghost" style="font-size:11px; padding:3px 8px;" title="下载终端日志为文件">下载日志</button>
                   <button type="button" onclick="clearTerminal()" class="btn btn-danger" style="font-size:11px; padding:3px 8px;" title="清空终端显示">清空日志</button>
                 </div>
               </div>
+              <div id="taskTabs" class="flex flex-wrap gap-2 mb-2" style="display:none;"></div>
               <div id="terminal"></div>
               <div class="term-cmd">
                 <input type="text" id="commandInput" class="input" placeholder="输入 skopeo 命令，如 image-push uploads/xxx.tar ..." />
@@ -970,10 +972,16 @@
     const sendButton = document.getElementById("sendButton");
 
     // 建立/重建终端 WebSocket 连接（带当前令牌）
-    function connectTerminal() {
+    // v3：可携带 TaskID，只接收该任务的日志（日志精准隔离）
+    function connectTerminal(taskId) {
+      activeTaskId = taskId || null;
       if (socket) { try { socket.onclose = null; socket.onerror = null; socket.close(); } catch (e) {} }
       const t = authToken();
-      socket = new WebSocket(t ? wsBase + '?token=' + encodeURIComponent(t) : wsBase);
+      const params = [];
+      if (t) params.push('token=' + encodeURIComponent(t));
+      if (activeTaskId) params.push('taskId=' + encodeURIComponent(activeTaskId));
+      const url = params.length ? wsBase + '?' + params.join('&') : wsBase;
+      socket = new WebSocket(url);
       socket.onmessage = (event) => {
         const data = event.data.replace(/\r?\n/g, '\r\n');
         const coloredData = data.replace(/\[(INFO|DEBUG|ERROR)\]/g, (match) => {
@@ -990,6 +998,49 @@
         // 否则 scrollToBottom 算早了，最后一行会被裁掉显示不出来
         term.write(coloredData, () => term.scrollToBottom());
       };
+    }
+
+    // v3：任务日志标签页（每个任务一个独立面板，带 TaskID）
+    let activeTaskId = null;
+    const taskTabMap = new Map();
+    function addTaskTab(taskId, label) {
+      if (!taskId) return;
+      if (!taskTabMap.has(taskId)) taskTabMap.set(taskId, label || taskId);
+      renderTaskTabs();
+    }
+    function renderTaskTabs() {
+      const bar = document.getElementById('taskTabs');
+      if (!bar) return;
+      if (taskTabMap.size === 0) { bar.style.display = 'none'; return; }
+      bar.style.display = 'flex';
+      bar.innerHTML = '';
+      const mk = (id, label) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn text-xs py-1 px-2 ' + (activeTaskId === id ? 'btn-primary' : 'btn-ghost');
+        btn.textContent = label;
+        btn.onclick = () => activateTaskTab(id);
+        bar.appendChild(btn);
+      };
+      mk(null, '全局');
+      taskTabMap.forEach((label, id) => mk(id, '● ' + label));
+    }
+    function activateTaskTab(taskId) {
+      term.reset();
+      connectTerminal(taskId);
+      if (taskId) {
+        const label = taskTabMap.get(taskId) || taskId;
+        term.write(`\x1b[36m[任务 ${taskId}] ${label}\x1b[0m\r\n`);
+      }
+      renderTaskTabs();
+    }
+    // v3：精准取消当前任务标签页对应的推送任务
+    function cancelActiveTask() {
+      if (!activeTaskId) { showAlert('当前在全局终端，请先切换到对应任务标签页再取消'); return; }
+      if (socket && socket.readyState === 1) {
+        socket.send('cancel ' + activeTaskId);
+        term.write(`\x1b[33m> cancel ${activeTaskId}\x1b[0m\r\n`);
+      }
     }
 
     sendButton.addEventListener("click", sendCommand);
@@ -1464,8 +1515,18 @@
           if (!await showConfirm('该文件来源为' + label + '，推送成功后原文件将被永久删除，确认继续？')) return;
         }
       }
-      commandInput.value = `image-push ${imageFile} ${repo} ${prefix} ${image} ${tag} ${username} ${password} ${skipSSLVerify} ${deleteAfterUpload}`;
+      const taskId = newTaskId();
+      commandInput.value = `image-push ${imageFile} ${repo} ${prefix} ${image} ${tag} ${username} ${password} ${skipSSLVerify} ${deleteAfterUpload} ${taskId}`;
+      addTaskTab(taskId, imageFile.split('/').pop());
       sendCommand();
+      // 切到该任务标签页，日志点对点隔离展示
+      setTimeout(() => activateTaskTab(taskId), 60);
+    }
+
+    // 生成任务 ID（用于日志隔离）
+    function newTaskId() {
+      if (window.crypto && crypto.randomUUID) return crypto.randomUUID().replace(/-/g, '');
+      return 't' + Date.now().toString(16) + Math.random().toString(16).slice(2, 10);
     }
 
     // ======================= 镜像管理（对标 skopeo） =======================

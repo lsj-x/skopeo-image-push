@@ -60,6 +60,7 @@ var (
 // pushJob 推送任务：交给 worker 池执行（受 MAX_PUSH_CONCURRENCY 限流）。
 type pushJob struct {
 	s           *melody.Session
+	taskID      string // v3：任务日志隔离标识（空则回退到直连 session）
 	tarFile     string
 	dest        string
 	tlsVerify   string
@@ -154,22 +155,36 @@ func Server(port string) {
 
 		// WebSocket 路由
 		m := melody.New() // melody用于实现WebSocket功能
+		m.HandleConnect(func(s *melody.Session) {
+			// v3：连接可携带 ?taskId=，只接收该任务的日志（日志精准隔离）
+			taskID := strings.TrimSpace(s.Request.URL.Query().Get("taskId"))
+			if taskID != "" {
+				s.Set("taskId", taskID)
+				snap := taskLogSubscribe(taskID, s)
+				log.Infof("WebSocket 订阅任务日志: %s", taskID)
+				if len(snap) == 0 {
+					_ = s.Write([]byte("[等待] 任务 " + taskID + " 暂无日志\n"))
+				} else {
+					_ = s.Write(snap)
+				}
+				return
+			}
+			// 全局终端：发送帮助信息
+			if err := s.Write([]byte(help())); err != nil {
+				log.Errorf("Failed to send help message: %v", err)
+			}
+		})
+		m.HandleDisconnect(func(s *melody.Session) {
+			taskLogUnsubscribeAll(s)
+		})
+		m.HandleMessage(func(s *melody.Session, msg []byte) { // 处理来自WebSocket的消息
+			log.Infof("Received message: %s", redactCommand(string(msg)))
+			if err := handleCommand(s, string(msg)); err != nil {
+				log.Errorf("执行命令出错: %v", err)
+				s.Write([]byte(fmt.Sprintf("[ERROR]: %s\n", err)))
+			}
+		})
 		api.GET("/webterminal", func(c *gin.Context) {
-			// 在连接建立后，发送帮助信息
-			m.HandleConnect(func(s *melody.Session) {
-				log.Infof("New WebSocket connection established: %v", s)
-				// 发送帮助信息
-				if err := s.Write([]byte(help())); err != nil {
-					log.Errorf("Failed to send help message: %v", err)
-				}
-			})
-			m.HandleMessage(func(s *melody.Session, msg []byte) { // 处理来自WebSocket的消息
-				log.Infof("Received message: %s", redactCommand(string(msg)))
-				if err := handleCommand(s, string(msg)); err != nil {
-					log.Errorf("执行命令出错: %v", err)
-					s.Write([]byte(fmt.Sprintf("[ERROR]: %s\n", err)))
-				}
-			})
 			m.HandleRequest(c.Writer, c.Request) // 访问 /webterminal 时将转交给melody处理
 		})
 	}
@@ -704,6 +719,12 @@ func handleCommand(s *melody.Session, command string) error {
 
 	// 如果是退出指令，则优先判断：真正终止正在运行的 skopeo 进程
 	if cmd == "exit" {
+		// v3：优先按当前连接订阅的 TaskID 精准取消
+		if tid, ok := s.Get("taskId"); ok {
+			if id, _ := tid.(string); id != "" && taskLogCancel(id) {
+				return s.Write([]byte("[已终止] 已取消任务 " + id + "\n"))
+			}
+		}
 		if t, exists := s.Get("currentTask"); exists {
 			if pt, ok := t.(*pushTask); ok {
 				if pt.cmd.Process != nil {
@@ -716,6 +737,25 @@ func handleCommand(s *melody.Session, command string) error {
 		}
 		s.Set("taskInProgress", false)
 		return s.Write([]byte("当前没有正在运行的推送任务\n"))
+	}
+	// v3：按 TaskID 精准取消任务（cancel <taskId>）
+	if cmd == "cancel" {
+		id := ""
+		if len(parts) >= 2 {
+			id = parts[1]
+		}
+		if id == "" {
+			// 无参数时回退到当前连接订阅的 TaskID
+			if tid, ok := s.Get("taskId"); ok {
+				if v, _ := tid.(string); v != "" {
+					id = v
+				}
+			}
+		}
+		if id != "" && taskLogCancel(id) {
+			return s.Write([]byte("[已终止] 已取消任务 " + id + "\n"))
+		}
+		return s.Write([]byte("未找到运行中的任务：" + id + "\n"))
 	}
 	// 检查当前任务是否正在运行（只有长连接的请求，才会设置这个变量）
 	if inProgress, exists := s.Get("taskInProgress"); exists && inProgress.(bool) {
@@ -751,6 +791,11 @@ func handleCommand(s *melody.Session, command string) error {
 		if len(parts) >= 10 {
 			deleteAfter = parts[9] == "true"
 		}
+		// v3：可选 TaskID 用于日志隔离（第 11 个参数）
+		taskID := ""
+		if len(parts) >= 11 {
+			taskID = parts[10]
+		}
 
 		log.Infof("离线镜像包: %s\n", tarFile)
 		log.Infof("目标镜像: %s/%s/%s:%s\n", registry, prefix, image, tag)
@@ -764,12 +809,16 @@ func handleCommand(s *melody.Session, command string) error {
 		dest := fmt.Sprintf("docker://%s/%s/%s:%s", registry, prefix, image, tag)
 		pushJobs <- pushJob{
 			s:           s,
+			taskID:      taskID,
 			tarFile:     tarFile,
 			dest:        dest,
 			tlsVerify:   tlsVerify,
 			username:    username,
 			password:    password,
 			deleteAfter: deleteAfter,
+		}
+		if taskID != "" {
+			return s.Write([]byte("推送中\n任务ID: " + taskID + "（终端已切到该任务日志）\n"))
 		}
 		return s.Write([]byte("推送中\n"))
 	case "ls":
@@ -805,6 +854,17 @@ func executePushJob(j pushJob) {
 	defer j.s.Set("currentTask", nil)
 	j.s.Set("taskInProgress", true)
 	defer j.s.Set("taskInProgress", false)
+	// v3：绑定 TaskID 的取消句柄，支持按任务精准取消
+	taskLogSetCancel(j.taskID, cancel)
+	taskLogSetStatus(j.taskID, "running")
+	// v3：输出统一走 emit：有 TaskID 时进任务日志，否则回退直连 session
+	emit := func(b []byte) {
+		if j.taskID != "" {
+			taskLogAppend(j.taskID, string(b))
+			return
+		}
+		j.s.Write(b)
+	}
 	// v3：推送期间标记文件活跃，文件管理页禁止删除
 	markFileActive(j.tarFile, "pushing")
 	defer markFileIdle(j.tarFile)
@@ -815,28 +875,36 @@ func executePushJob(j pushJob) {
 		cYellow = "\u001b[38;2;249;226;175m"
 		cRed    = "\u001b[38;2;243;139;168m"
 	)
-	j.s.Write([]byte(cGreen + "[推送前] 执行命令:" + cReset + "\n"))
+	emit([]byte(cGreen + "[推送前] 执行命令:" + cReset + "\n"))
 	displayArgs := []string{"skopeo", "copy", "--dest-tls-verify=" + j.tlsVerify, "--dest-creds", j.username + ":****", "docker-archive:" + j.tarFile, j.dest}
-	j.s.Write([]byte("  $ " + strings.Join(displayArgs, " ") + "\n"))
-	j.s.Write([]byte(cBlue + "[推送中] skopeo 正在复制镜像层..." + cReset + "\n"))
-	if err := executeDockerTarPush(j.s, pushCmd, j.password); err != nil {
+	emit([]byte("  $ " + strings.Join(displayArgs, " ") + "\n"))
+	emit([]byte(cBlue + "[推送中] skopeo 正在复制镜像层..." + cReset + "\n"))
+	status := "done"
+	if err := executeDockerTarPush(emit, pushCmd, j.password); err != nil {
 		switch {
 		case ctx.Err() == context.DeadlineExceeded:
-			j.s.Write([]byte("\n" + cRed + "[超时] skopeo 执行超过上限（" + skopeoTimeout.String() + "），任务已终止，可用 SKOPEO_TIMEOUT 环境变量调整" + cReset + "\n"))
+			status = "failed"
+			emit([]byte("\n" + cRed + "[超时] skopeo 执行超过上限（" + skopeoTimeout.String() + "），任务已终止，可用 SKOPEO_TIMEOUT 环境变量调整" + cReset + "\n"))
 		case ctx.Err() == context.Canceled:
-			j.s.Write([]byte("\n" + cYellow + "[已终止] 推送任务已被手动终止（exit）" + cReset + "\n"))
+			status = "canceled"
+			emit([]byte("\n" + cYellow + "[已终止] 推送任务已被手动终止" + cReset + "\n"))
 		default:
-			j.s.Write([]byte("\n" + cRed + "[失败] 推送失败: " + cReset + err.Error() + "\n"))
+			status = "failed"
+			emit([]byte("\n" + cRed + "[失败] 推送失败: " + cReset + err.Error() + "\n"))
 		}
 	} else {
-		j.s.Write([]byte("\n" + cGreen + "[成功] 镜像已推送到 " + cReset + j.dest + "\n"))
+		emit([]byte("\n" + cGreen + "[成功] 镜像已推送到 " + cReset + j.dest + "\n"))
 		if j.deleteAfter && !keepUploads {
 			if rmErr := cleanupPushedFile(j.tarFile); rmErr == nil {
-				j.s.Write([]byte("[清理] 已自动删除镜像包: " + j.tarFile + "\n"))
+				emit([]byte("[清理] 已自动删除镜像包: " + j.tarFile + "\n"))
 			} else {
-				j.s.Write([]byte("[清理] 自动删除镜像包失败: " + rmErr.Error() + "\n"))
+				emit([]byte("[清理] 自动删除镜像包失败: " + rmErr.Error() + "\n"))
 			}
 		}
+	}
+	// 取消标记可能由 cancel 命令提前写入，保留 canceled 状态
+	if taskLogStatusOf(j.taskID) != "canceled" {
+		taskLogSetStatus(j.taskID, status)
 	}
 	atomic.AddInt32(&pushRunning, -1)
 }
@@ -905,7 +973,7 @@ func listFiles(dir string) []byte {
 	return []byte(fileList)
 }
 
-func executeDockerTarPush(s *melody.Session, cmd *exec.Cmd, redact string) error {
+func executeDockerTarPush(emit func([]byte), cmd *exec.Cmd, redact string) error {
 	// 创建管道
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -935,7 +1003,7 @@ func executeDockerTarPush(s *melody.Session, cmd *exec.Cmd, redact string) error
 		for {
 			n, err := stdout.Read(buf)
 			if n > 0 {
-				s.Write(redactString(string(buf[:n]), redact))
+				emit(redactString(string(buf[:n]), redact))
 			}
 			if err != nil {
 				break
@@ -953,7 +1021,7 @@ func executeDockerTarPush(s *melody.Session, cmd *exec.Cmd, redact string) error
 			n, err := stderr.Read(buf)
 			if n > 0 {
 				redacted := redactString(string(buf[:n]), redact)
-				s.Write(redacted)
+				emit(redacted)
 				stderrBuf.Write(redacted)
 			}
 			if err != nil {
