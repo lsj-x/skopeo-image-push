@@ -23,39 +23,50 @@ func startGCLoop() {
 }
 
 // gcOnce 清理闲置超时的未完成上传，返回清理数量。
-// 只删“有位图 + 状态文件”的上传，绝不动没有记录的成品文件（可能是 v1 遗留）。
+// 只扫 tasks/<TaskID>/ 下的任务状态，绝不动已完成的成品记录。
 func gcOnce(maxIdle time.Duration, now time.Time) int {
 	removed := 0
-	entries, err := os.ReadDir(metaDir())
+	entries, err := os.ReadDir(tasksRoot)
 	if err != nil {
 		return 0
 	}
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+		if !e.IsDir() {
 			continue
 		}
-		name := strings.TrimSuffix(e.Name(), ".json")
-		st, err := readUploadState(name)
+		tid := e.Name()
+		taskEntries, err := os.ReadDir(taskDir(tid))
 		if err != nil {
 			continue
 		}
-		last, err := time.Parse(time.RFC3339, st.LastActivity)
-		if err != nil {
-			continue
+		for _, te := range taskEntries {
+			if te.IsDir() || !strings.HasSuffix(te.Name(), ".json") {
+				continue
+			}
+			name := strings.TrimSuffix(te.Name(), ".json")
+			st, err := readUploadState(tid, name)
+			if err != nil {
+				continue
+			}
+			last, err := time.Parse(time.RFC3339, st.LastActivity)
+			if err != nil {
+				continue
+			}
+			if now.Sub(last) <= maxIdle {
+				continue
+			}
+			_ = os.Remove(taskFinalPath(tid, name))
+			_ = os.Remove(taskStatePath(tid, name))
+			_ = os.Remove(taskBitmapPath(tid, name))
+			log.Infof("GC: 清理闲置上传 task=%s %s（最后活动 %s）", tid, name, st.LastActivity)
+			removed++
 		}
-		if now.Sub(last) <= maxIdle {
-			continue
-		}
-		_ = os.Remove(finalFilePath(name))
-		removeMeta(name)
-		log.Infof("GC: 清理闲置上传 %s（最后活动 %s）", name, st.LastActivity)
-		removed++
 	}
 	warnOrphans()
 	return removed
 }
 
-// warnOrphans 对根目录下既无上传状态、也无镜像记录的大文件只记 warn，不自动删除。
+// warnOrphans 对 uploadDir 根下的既无任务状态、也无镜像记录的大文件只记 warn，不自动删除。
 func warnOrphans() {
 	entries, err := os.ReadDir(uploadDir)
 	if err != nil {
@@ -66,7 +77,7 @@ func warnOrphans() {
 			continue
 		}
 		name := e.Name()
-		if _, err := os.Stat(metaJSONPath(name)); err == nil {
+		if _, ok := findTaskIDByName(name); ok {
 			continue
 		}
 		if _, err := readImageRecord(name); err == nil {

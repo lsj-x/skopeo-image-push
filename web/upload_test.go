@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -24,12 +25,15 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// newTestRouter 为每个测试准备独立上传目录，避免相互串扰。
 func newTestRouter(t *testing.T) *gin.Engine {
 	t.Helper()
 	uploadDir = t.TempDir()
+	tasksRoot = filepath.Join(uploadDir, "tasks")
+	localRepoDir = filepath.Join(uploadDir, "local_repo")
 	uploadChunkSize = testChunkSize
 	uploadGCHours = 24
+	_ = os.MkdirAll(tasksRoot, 0o755)
+	_ = os.MkdirAll(localRepoDir, 0o755)
 
 	r := gin.New()
 	registerUploadRoutes(r.Group(""))
@@ -133,12 +137,20 @@ func waitRecord(t *testing.T, name string, timeout time.Duration) *imageRecord {
 	return nil
 }
 
-func mustInit(t *testing.T, r http.Handler, name string, size int64) {
+// mustInit 完成一次上传初始化，返回所属 TaskID。
+func mustInit(t *testing.T, r http.Handler, name string, size int64) string {
 	t.Helper()
 	w := doInit(t, r, name, size, "", false)
 	if w.Code != http.StatusOK {
 		t.Fatalf("init %s 失败: %d %s", name, w.Code, w.Body.String())
 	}
+	var body map[string]any
+	_ = json.Unmarshal(w.Body.Bytes(), &body)
+	tid, _ := body["taskId"].(string)
+	if tid == "" {
+		t.Fatalf("init %s 应返回 taskId, body=%v", name, body)
+	}
+	return tid
 }
 
 func mustChunk(t *testing.T, r http.Handler, name string, index int, data []byte) {
@@ -149,13 +161,22 @@ func mustChunk(t *testing.T, r http.Handler, name string, index int, data []byte
 	}
 }
 
+// taskOf 按逻辑文件名解析所属 TaskID（用于状态/文件路径断言）。
+func taskOf(t *testing.T, name string) string {
+	t.Helper()
+	tid, ok := findTaskIDByName(name)
+	if !ok {
+		t.Fatalf("未找到任务 %s", name)
+	}
+	return tid
+}
+
 // 1. 乱序传 3 片 → 文件内容/位图/missing 正确
 func TestUploadOutOfOrder(t *testing.T) {
 	r := newTestRouter(t)
 	content := bytes.Repeat([]byte("abcdefgh"), 300) // 2400 字节 → 3 片（1024/1024/352）
 	name := "out-of-order.tar"
-
-	mustInit(t, r, name, int64(len(content)))
+	tid := mustInit(t, r, name, int64(len(content)))
 
 	// 乱序：2 → 0 → 1
 	mustChunk(t, r, name, 2, chunkOf(content, 2))
@@ -194,15 +215,15 @@ func TestUploadOutOfOrder(t *testing.T) {
 		t.Fatalf("sha256 不符: %s != %s", rec.Sha256, hashHex(content))
 	}
 
-	got, err := os.ReadFile(finalFilePath(name))
+	got, err := os.ReadFile(taskFinalPath(tid, name))
 	if err != nil {
 		t.Fatalf("读取最终文件失败: %v", err)
 	}
 	if !bytes.Equal(got, content) {
 		t.Fatalf("最终文件内容与原始数据不一致（len %d vs %d）", len(got), len(content))
 	}
-	if _, err := os.Stat(metaJSONPath(name)); !os.IsNotExist(err) {
-		t.Fatalf("校验完成后 .meta 状态应被清理")
+	if _, err := os.Stat(taskStatePath(tid, name)); !os.IsNotExist(err) {
+		t.Fatalf("校验完成后任务状态应被清理")
 	}
 }
 
@@ -305,14 +326,14 @@ func TestDoubleCompleteAndCancel(t *testing.T) {
 
 	// cancel 后 chunk → 404
 	name2 := "cancel.tar"
-	mustInit(t, r, name2, 10)
+	tid2 := mustInit(t, r, name2, 10)
 	if w := doCancel(t, r, name2); w.Code != http.StatusOK {
 		t.Fatalf("cancel 应 200，实际 %d", w.Code)
 	}
 	if w := doChunk(t, r, name2, 0, make([]byte, 10), hashHex(make([]byte, 10))); w.Code != http.StatusNotFound {
 		t.Fatalf("cancel 后 chunk 应 404，实际 %d", w.Code)
 	}
-	if _, err := os.Stat(finalFilePath(name2)); !os.IsNotExist(err) {
+	if _, err := os.Stat(taskFinalPath(tid2, name2)); !os.IsNotExist(err) {
 		t.Fatalf("cancel 后预分配文件应被删除")
 	}
 }
@@ -354,7 +375,7 @@ func TestInitConflict(t *testing.T) {
 	if _, err := os.Stat(imageRecordPath(name2)); !os.IsNotExist(err) {
 		t.Fatalf("overwrite 应删除旧镜像记录")
 	}
-	st, err := readUploadState(name2)
+	st, err := readUploadState(taskOf(t, name2), name2)
 	if err != nil || st.Size != 99 {
 		t.Fatalf("overwrite 后状态应为新上传，err=%v", err)
 	}
@@ -370,6 +391,12 @@ func TestClientShaMismatch(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("init 失败: %d %s", w.Code, w.Body.String())
 	}
+	var body map[string]any
+	_ = json.Unmarshal(w.Body.Bytes(), &body)
+	tid, _ := body["taskId"].(string)
+	if tid == "" {
+		t.Fatalf("init 应返回 taskId, body=%v", body)
+	}
 	mustChunk(t, r, name, 0, content)
 	if w := doComplete(t, r, name); w.Code != http.StatusOK {
 		t.Fatalf("complete 失败: %d", w.Code)
@@ -378,7 +405,7 @@ func TestClientShaMismatch(t *testing.T) {
 	if rec.Status != imageStatusFailed {
 		t.Fatalf("状态应为 failed，实际 %s", rec.Status)
 	}
-	if _, err := os.Stat(finalFilePath(name)); err != nil {
+	if _, err := os.Stat(taskFinalPath(tid, name)); err != nil {
 		t.Fatalf("校验失败时文件应保留: %v", err)
 	}
 }
@@ -386,16 +413,16 @@ func TestClientShaMismatch(t *testing.T) {
 // 8. GC：超时的未完成上传被清；未超时不动
 func TestGC(t *testing.T) {
 	r := newTestRouter(t)
-	mustInit(t, r, "old.tar", 10)
-	mustInit(t, r, "fresh.tar", 10)
+	tidOld := mustInit(t, r, "old.tar", 10)
+	tidFresh := mustInit(t, r, "fresh.tar", 10)
 
 	// 伪造 old.tar 两小时没活动（GC 阈值 1 小时）
-	old, err := readUploadState("old.tar")
+	old, err := readUploadState(tidOld, "old.tar")
 	if err != nil {
 		t.Fatalf("读取状态失败: %v", err)
 	}
 	old.LastActivity = time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339)
-	if err := writeJSONFile(metaJSONPath("old.tar"), old); err != nil {
+	if err := writeJSONFile(taskStatePath(tidOld, "old.tar"), old); err != nil {
 		t.Fatalf("改写状态失败: %v", err)
 	}
 
@@ -403,13 +430,13 @@ func TestGC(t *testing.T) {
 	if removed != 1 {
 		t.Fatalf("应清理 1 个闲置上传，实际 %d", removed)
 	}
-	if _, err := os.Stat(finalFilePath("old.tar")); !os.IsNotExist(err) {
+	if _, err := os.Stat(taskFinalPath(tidOld, "old.tar")); !os.IsNotExist(err) {
 		t.Fatalf("旧上传文件应被清理")
 	}
-	if _, err := os.Stat(metaJSONPath("old.tar")); !os.IsNotExist(err) {
+	if _, err := os.Stat(taskStatePath(tidOld, "old.tar")); !os.IsNotExist(err) {
 		t.Fatalf("旧上传状态应被清理")
 	}
-	if _, err := os.Stat(metaJSONPath("fresh.tar")); err != nil {
+	if _, err := os.Stat(taskStatePath(tidFresh, "fresh.tar")); err != nil {
 		t.Fatalf("未超时上传不应被清理: %v", err)
 	}
 }
@@ -444,7 +471,7 @@ func TestConcurrentUploads(t *testing.T) {
 				}
 			}
 			if w := doComplete(t, r, j.name); w.Code != http.StatusOK {
-				errs <- fmt.Errorf("complete %s: %d %s", j.name, w.Code, w.Body.String())
+				errs <- fmt.Errorf("complete %s: %d", j.name, w.Code)
 				return
 			}
 			rec := waitRecordNoFatal(j.name, 5*time.Second)
@@ -490,7 +517,7 @@ func TestImagesHandlers(t *testing.T) {
 	r := newTestRouter(t)
 	content := []byte("images handler")
 	name := "images.tar"
-	mustInit(t, r, name, int64(len(content)))
+	tid := mustInit(t, r, name, int64(len(content)))
 	mustChunk(t, r, name, 0, content)
 	if w := doComplete(t, r, name); w.Code != http.StatusOK {
 		t.Fatalf("complete 失败: %d", w.Code)
@@ -524,7 +551,7 @@ func TestImagesHandlers(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("DELETE /images 应 200，实际 %d", w.Code)
 	}
-	if _, err := os.Stat(finalFilePath(name)); !os.IsNotExist(err) {
+	if _, err := os.Stat(taskFinalPath(tid, name)); !os.IsNotExist(err) {
 		t.Fatalf("删除记录后文件应被删除")
 	}
 
@@ -539,13 +566,13 @@ func TestImagesHandlers(t *testing.T) {
 // 11. BASE_PATH 规整
 func TestNormalizeBasePath(t *testing.T) {
 	cases := map[string]string{
-		"":            "",
-		"/":           "",
-		"skopeo":      "/skopeo",
-		"/skopeo":     "/skopeo",
-		"/skopeo/":    "/skopeo",
-		" /skopeo/ ":  "/skopeo",
-		"/a/b/":       "/a/b",
+		"":           "",
+		"/":          "",
+		"skopeo":     "/skopeo",
+		"/skopeo":    "/skopeo",
+		"/skopeo/":   "/skopeo",
+		" /skopeo/ ": "/skopeo",
+		"/a/b/":      "/a/b",
 	}
 	for in, want := range cases {
 		if got := normalizeBasePath(in); got != want {

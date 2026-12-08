@@ -16,6 +16,7 @@ import (
 // 格式预留扩展：v1.1 幂等检查会追加 imageID/refs 字段，整体读写无需迁移。
 type imageRecord struct {
 	Name       string `json:"name"`
+	TaskID     string `json:"taskId,omitempty"` // v3: 所属任务 TaskID（物理隔离目录 tasks/<TaskID>/<name>）
 	Address    string `json:"address"`
 	Size       int64  `json:"size"`
 	Sha256     string `json:"sha256"`
@@ -70,10 +71,21 @@ func listImageRecords() []imageRecord {
 	return records
 }
 
-// removeImageRecord 删除记录与对应文件（忽略不存在）。
+// removeImageRecord 删除镜像记录与对应任务文件（忽略不存在）。
 func removeImageRecord(name string) {
+	rec, err := readImageRecord(name)
+	if err == nil && rec.TaskID != "" {
+		_ = os.Remove(taskFinalPath(rec.TaskID, rec.Name))
+		_ = os.Remove(taskStatePath(rec.TaskID, rec.Name))
+		_ = os.Remove(taskBitmapPath(rec.TaskID, rec.Name))
+	}
 	_ = os.Remove(imageRecordPath(name))
-	_ = os.Remove(finalFilePath(name))
+	if err != nil {
+		// 任务状态文件已被清理（已完成/已取消）时，按名称兜底定位任务目录
+		if tid, ok := findTaskIDByName(name); ok {
+			_ = os.RemoveAll(taskDir(tid))
+		}
+	}
 }
 
 // GET /images[?name=]
@@ -108,7 +120,6 @@ func deleteImagesHandler(c *gin.Context) {
 			return
 		}
 		removeImageRecord(clean)
-		removeMeta(clean)
 		log.Infof("已删除镜像: %s", clean)
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 		return
@@ -124,18 +135,12 @@ func deleteImagesHandler(c *gin.Context) {
 		removeImageRecord(rec.Name)
 		deleted++
 	}
-	// 清空时一并清理未完成上传的残留
-	if entries, err := os.ReadDir(metaDir()); err == nil {
+	// 清空时一并清理未完成上传的任务目录残留
+	if entries, err := os.ReadDir(tasksRoot); err == nil {
 		for _, e := range entries {
-			_ = os.Remove(filepath.Join(metaDir(), e.Name()))
-		}
-	}
-	if entries, err := os.ReadDir(uploadDir); err == nil {
-		for _, e := range entries {
-			if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
-				continue
+			if e.IsDir() {
+				_ = os.RemoveAll(filepath.Join(tasksRoot, e.Name()))
 			}
-			_ = os.Remove(filepath.Join(uploadDir, e.Name()))
 		}
 	}
 	log.Infof("已清空全部镜像/上传残留，共删除 %d 条记录", deleted)

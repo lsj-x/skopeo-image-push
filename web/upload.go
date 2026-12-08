@@ -1,6 +1,7 @@
 package web
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -19,14 +20,16 @@ import (
 	"github.com/silenceper/log"
 )
 
-// 上传 v2 的全局状态与配置。
+// 上传 v2/v3 的全局状态与配置。
 //
-// 目录结构：
+// v3 三轨制存储结构：
 //
-//	<UPLOAD_DIR>/nginx.tar          最终文件（init 时按声明大小预分配）
-//	<UPLOAD_DIR>/.meta/*.bitmap     已写分片位图
-//	<UPLOAD_DIR>/.meta/*.json       上传状态（status=uploading/completing）
-//	<UPLOAD_DIR>/.images/*.json     镜像记录（complete 后写入）
+//	<UPLOAD_DIR>/tasks/<TaskID>/<文件名.tar>   网页上传区（init 时按声明大小预分配）
+//	<UPLOAD_DIR>/tasks/<TaskID>/<文件名.tar>.json   任务状态（status=uploading/completing）
+//	<UPLOAD_DIR>/tasks/<TaskID>/<文件名.tar>.bitmap 已写分片位图
+//	<UPLOAD_DIR>/.images/<name>.json         镜像记录（complete 后写入）
+//	<UPLOAD_DIR>/local_repo/<name>           服务器公共区（local_repo）
+//	<DOWNLOAD_DIR>/downloads/<TaskID>/<文件名> 镜像下载区（/api/pull 导出产物）
 var (
 	// uploadMu 保护 init 的 check-and-create 以及位图/状态的小范围更新。
 	// 不复用 WS 命令的包级 mu，避免上传与终端命令互相阻塞。
@@ -35,6 +38,12 @@ var (
 	uploadDir       = envString("UPLOAD_DIR", "./uploads")
 	uploadChunkSize = envBytes("UPLOAD_CHUNK_SIZE", 32<<20)
 	uploadGCHours   = envInt("UPLOAD_GC_HOURS", 24)
+	// downloadDir 镜像下载区根目录（v3：/app/downloads/<TaskID>/文件名.tar）
+	downloadDir = envString("DOWNLOAD_DIR", "./downloads")
+
+	// v3 三轨制存储根：tasks（网页上传区）、local_repo（服务器公共区）
+	tasksRoot    = filepath.Join(uploadDir, "tasks")
+	localRepoDir = filepath.Join(uploadDir, "local_repo")
 
 	// serverBasePath 反向代理前缀（如 /skopeo），留空表示挂在站点根。
 	serverBasePath = normalizeBasePath(os.Getenv("BASE_PATH"))
@@ -120,12 +129,49 @@ func normalizeBasePath(v string) string {
 	return strings.TrimRight(v, "/")
 }
 
-func metaDir() string   { return filepath.Join(uploadDir, ".meta") }
+// taskDir 返回任务目录 tasks/<taskID>/
+func taskDir(taskID string) string { return filepath.Join(tasksRoot, taskID) }
+
+// taskFinalPath / taskStatePath / taskBitmapPath：任务目录内的最终文件 / 上传状态 / 分片位图。
+// 物理隔离：每个 TaskID 一个目录，同名文件不会互相覆盖。
+func taskFinalPath(taskID, name string) string { return filepath.Join(taskDir(taskID), name) }
+func taskStatePath(taskID, name string) string { return filepath.Join(taskDir(taskID), name+".json") }
+func taskBitmapPath(taskID, name string) string {
+	return filepath.Join(taskDir(taskID), name+".bitmap")
+}
+
+// imagesDir 镜像记录目录：.images/<name>.json
 func imagesDir() string { return filepath.Join(uploadDir, ".images") }
 
-func metaJSONPath(name string) string  { return filepath.Join(metaDir(), name+".json") }
-func bitmapPath(name string) string    { return filepath.Join(metaDir(), name+".bitmap") }
-func finalFilePath(name string) string { return filepath.Join(uploadDir, name) }
+// localRepoPath 服务器公共区（local_repo/<name>）：供服务端本机镜像/来源使用。
+func localRepoPath(name string) string { return filepath.Join(localRepoDir, name) }
+
+// downloadTaskPath 镜像下载区：downloads/<taskID>/<name>
+func downloadTaskPath(taskID, name string) string { return filepath.Join(downloadDir, taskID, name) }
+
+// findTaskIDByName 按逻辑文件名在 tasks/ 下查找所属 TaskID。
+func findTaskIDByName(name string) (string, bool) {
+	entries, err := os.ReadDir(tasksRoot)
+	if err != nil {
+		return "", false
+	}
+	for _, e := range entries {
+		if e.IsDir() && e.Name() != "" {
+			if _, err := os.Stat(taskStatePath(e.Name(), name)); err == nil {
+				return e.Name(), true
+			}
+		}
+	}
+	return "", false
+}
+
+func newTaskID() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("%x", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b)
+}
 
 func writeJSONFile(p string, v any) error {
 	data, err := json.MarshalIndent(v, "", "  ")
@@ -139,8 +185,8 @@ func writeJSONFile(p string, v any) error {
 	return os.Rename(tmp, p)
 }
 
-func readUploadState(name string) (*uploadState, error) {
-	data, err := os.ReadFile(metaJSONPath(name))
+func readUploadState(taskID string, name string) (*uploadState, error) {
+	data, err := os.ReadFile(taskStatePath(taskID, name))
 	if err != nil {
 		return nil, err
 	}
@@ -228,30 +274,30 @@ func uploadInitHandler(c *gin.Context) {
 	uploadMu.Lock()
 	defer uploadMu.Unlock()
 
+	taskID := newTaskID()
+	taskDirPath := taskDir(taskID)
+	if err := os.MkdirAll(taskDirPath, 0o755); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": "创建任务目录失败"})
+		return
+	}
+
 	if !req.Overwrite {
 		if _, err := os.Stat(imageRecordPath(name)); err == nil {
 			c.JSON(http.StatusConflict, gin.H{"ok": false, "conflict": "exists"})
 			return
 		}
-		if _, err := os.Stat(metaJSONPath(name)); err == nil {
-			c.JSON(http.StatusConflict, gin.H{"ok": false, "conflict": "in_progress"})
-			return
-		}
-		if _, err := os.Stat(bitmapPath(name)); err == nil {
+		if _, ok := findTaskIDByName(name); ok {
 			c.JSON(http.StatusConflict, gin.H{"ok": false, "conflict": "in_progress"})
 			return
 		}
 	} else {
-		// 覆盖：先清成品/在传状态，再重建
+		// 覆盖：先清旧任务目录与旧成品，再重建
+		if tid, ok := findTaskIDByName(name); ok {
+			_ = os.RemoveAll(taskDir(tid))
+		}
 		removeImageRecord(name)
-		removeMeta(name)
-		os.Remove(finalFilePath(name))
 	}
 
-	if err := os.MkdirAll(metaDir(), 0o755); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": "创建上传目录失败"})
-		return
-	}
 	if err := os.MkdirAll(imagesDir(), 0o755); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": "创建镜像目录失败"})
 		return
@@ -264,7 +310,7 @@ func uploadInitHandler(c *gin.Context) {
 	}
 
 	// 预分配：truncate 到声明大小（稀疏文件，不写数据）
-	f, err := os.OpenFile(finalFilePath(name), os.O_CREATE|os.O_RDWR, 0o644)
+	f, err := os.OpenFile(taskFinalPath(taskID, name), os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": "创建目标文件失败"})
 		return
@@ -277,7 +323,7 @@ func uploadInitHandler(c *gin.Context) {
 	f.Close()
 
 	// 位图全 0
-	if err := os.WriteFile(bitmapPath(name), make([]byte, bitmapLen(total)), 0o644); err != nil {
+	if err := os.WriteFile(taskBitmapPath(taskID, name), make([]byte, bitmapLen(total)), 0o644); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": "初始化分片位图失败"})
 		return
 	}
@@ -293,14 +339,15 @@ func uploadInitHandler(c *gin.Context) {
 		CreatedAt:    now,
 		LastActivity: now,
 	}
-	if err := writeJSONFile(metaJSONPath(name), &st); err != nil {
+	if err := writeJSONFile(taskStatePath(taskID, name), &st); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": "写入上传状态失败"})
 		return
 	}
 
-	log.Infof("上传初始化: %s size=%d chunks=%d chunkSize=%d", name, req.Size, total, uploadChunkSize)
+	log.Infof("上传初始化: task=%s %s size=%d chunks=%d chunkSize=%d", taskID, name, req.Size, total, uploadChunkSize)
 	c.JSON(http.StatusOK, gin.H{
 		"ok":          true,
+		"taskId":      taskID,
 		"filename":    name,
 		"chunkSize":   uploadChunkSize,
 		"totalChunks": total,
@@ -386,7 +433,13 @@ func uploadChunkHandler(c *gin.Context) {
 			return
 		}
 		processed = true
-		if code, resp := storeChunk(filename, idx, shaHex, part); code != http.StatusOK {
+		taskID, taskOK := findTaskIDByName(filename)
+		if !taskOK {
+			part.Close()
+			c.JSON(http.StatusNotFound, gin.H{"ok": false, "error": "无此上传"})
+			return
+		}
+		if code, resp := storeChunk(taskID, filename, idx, shaHex, part); code != http.StatusOK {
 			part.Close()
 			c.JSON(code, resp)
 			return
@@ -403,8 +456,9 @@ func uploadChunkHandler(c *gin.Context) {
 
 // storeChunk 流式接收一个分片：边读边算 sha256、边按偏移写入预分配文件。
 // 返回非 200 时应直接作为响应；不会把整片读进内存。
-func storeChunk(name string, index int, wantHash string, body io.Reader) (int, gin.H) {
-	state, err := readUploadState(name)
+// taskID+name 定位任务目录内的分片写入位置。
+func storeChunk(taskID string, name string, index int, wantHash string, body io.Reader) (int, gin.H) {
+	state, err := readUploadState(taskID, name)
 	if err != nil {
 		return http.StatusNotFound, gin.H{"ok": false, "error": "无此上传"}
 	}
@@ -418,7 +472,7 @@ func storeChunk(name string, index int, wantHash string, body io.Reader) (int, g
 	expected := chunkLength(state.Size, state.ChunkSize, index, state.TotalChunks)
 	offset := int64(index) * state.ChunkSize
 
-	f, err := os.OpenFile(finalFilePath(name), os.O_RDWR, 0o644)
+	f, err := os.OpenFile(taskFinalPath(taskID, name), os.O_RDWR, 0o644)
 	if err != nil {
 		return http.StatusNotFound, gin.H{"ok": false, "error": "目标文件不存在"}
 	}
@@ -471,20 +525,20 @@ func storeChunk(name string, index int, wantHash string, body io.Reader) (int, g
 	uploadMu.Lock()
 	defer uploadMu.Unlock()
 
-	state, err = readUploadState(name)
+	state, err = readUploadState(taskID, name)
 	if err != nil {
 		return http.StatusNotFound, gin.H{"ok": false, "error": "无此上传"}
 	}
-	bm, err := os.ReadFile(bitmapPath(name))
+	bm, err := os.ReadFile(taskBitmapPath(taskID, name))
 	if err != nil || len(bm) < bitmapLen(state.TotalChunks) {
 		return http.StatusInternalServerError, gin.H{"ok": false, "error": "分片位图缺失"}
 	}
 	bitmapSet(bm, index)
-	if err := os.WriteFile(bitmapPath(name), bm, 0o644); err != nil {
+	if err := os.WriteFile(taskBitmapPath(taskID, name), bm, 0o644); err != nil {
 		return http.StatusInternalServerError, gin.H{"ok": false, "error": "更新分片位图失败"}
 	}
 	state.LastActivity = time.Now().UTC().Format(time.RFC3339)
-	if err := writeJSONFile(metaJSONPath(name), state); err != nil {
+	if err := writeJSONFile(taskStatePath(taskID, name), state); err != nil {
 		return http.StatusInternalServerError, gin.H{"ok": false, "error": "更新上传状态失败"}
 	}
 	return http.StatusOK, nil
@@ -498,12 +552,17 @@ func uploadResumeHandler(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "非法文件名"})
 		return
 	}
-	state, err := readUploadState(name)
+	taskID, ok := findTaskIDByName(name)
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"ok": false, "error": "无此上传"})
+		return
+	}
+	state, err := readUploadState(taskID, name)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"ok": false, "error": "无此上传"})
 		return
 	}
-	bm, err := os.ReadFile(bitmapPath(name))
+	bm, err := os.ReadFile(taskBitmapPath(taskID, name))
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"ok": false, "error": "分片位图不存在"})
 		return
@@ -516,6 +575,7 @@ func uploadResumeHandler(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"ok":          true,
+		"taskId":      taskID,
 		"filename":    name,
 		"chunkSize":   state.ChunkSize,
 		"size":        state.Size,
@@ -541,13 +601,19 @@ func uploadCompleteHandler(c *gin.Context) {
 	}
 
 	uploadMu.Lock()
-	state, err := readUploadState(name)
-	if err != nil {
+	taskID, taskExists := findTaskIDByName(name)
+	if !taskExists {
 		uploadMu.Unlock()
 		if _, ierr := os.Stat(imageRecordPath(name)); ierr == nil {
 			c.JSON(http.StatusConflict, gin.H{"ok": false, "error": "该文件已完成上传"})
 			return
 		}
+		c.JSON(http.StatusNotFound, gin.H{"ok": false, "error": "无此上传"})
+		return
+	}
+	state, err := readUploadState(taskID, name)
+	if err != nil {
+		uploadMu.Unlock()
 		c.JSON(http.StatusNotFound, gin.H{"ok": false, "error": "无此上传"})
 		return
 	}
@@ -557,7 +623,7 @@ func uploadCompleteHandler(c *gin.Context) {
 		return
 	}
 
-	bm, err := os.ReadFile(bitmapPath(name))
+	bm, err := os.ReadFile(taskBitmapPath(taskID, name))
 	if err != nil {
 		uploadMu.Unlock()
 		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": "分片位图缺失"})
@@ -573,7 +639,7 @@ func uploadCompleteHandler(c *gin.Context) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	state.Status = uploadStatusCompleting
 	state.LastActivity = now
-	if err := writeJSONFile(metaJSONPath(name), state); err != nil {
+	if err := writeJSONFile(taskStatePath(taskID, name), state); err != nil {
 		uploadMu.Unlock()
 		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "error": "更新上传状态失败"})
 		return
@@ -581,7 +647,8 @@ func uploadCompleteHandler(c *gin.Context) {
 	// 先落一条 completing 记录，前端据此显示“校验中”
 	rec := imageRecord{
 		Name:       name,
-		Address:    finalFilePath(name),
+		TaskID:     taskID,
+		Address:    taskFinalPath(taskID, name),
 		Size:       state.Size,
 		Sha256:     state.Sha256,
 		Status:     imageStatusCompleting,
@@ -595,53 +662,53 @@ func uploadCompleteHandler(c *gin.Context) {
 	}
 	uploadMu.Unlock()
 
-	go verifyUpload(name)
+	go verifyUpload(taskID, name)
 	c.JSON(http.StatusOK, gin.H{"ok": true, "status": imageStatusCompleting})
 }
 
 // verifyUpload 后台对最终文件做一次顺序读，计算整文件 sha256，并把记录转为 ready/failed。
-func verifyUpload(name string) {
+func verifyUpload(taskID string, name string) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Errorf("校验镜像包 %s 时 panic: %v", name, r)
-			finishVerify(name, "", false, fmt.Errorf("内部错误: %v", r))
+			finishVerify(taskID, name, "", false, fmt.Errorf("内部错误: %v", r))
 		}
 	}()
 
-	state, err := readUploadState(name)
+	state, err := readUploadState(taskID, name)
 	if err != nil {
 		return // 已被删除/取消
 	}
 
-	f, err := os.Open(finalFilePath(name))
+	f, err := os.Open(taskFinalPath(taskID, name))
 	if err != nil {
-		finishVerify(name, "", false, err)
+		finishVerify(taskID, name, "", false, err)
 		return
 	}
 	h := sha256.New()
 	buf := make([]byte, 1<<20)
 	if _, err := io.CopyBuffer(h, f, buf); err != nil {
 		f.Close()
-		finishVerify(name, "", false, err)
+		finishVerify(taskID, name, "", false, err)
 		return
 	}
 	f.Close()
 
 	sum := hex.EncodeToString(h.Sum(nil))
 	if state.Sha256 != "" && !strings.EqualFold(sum, state.Sha256) {
-		finishVerify(name, sum, false, fmt.Errorf("整文件 sha256 不匹配（客户端 %s，实测 %s）", state.Sha256, sum))
+		finishVerify(taskID, name, sum, false, fmt.Errorf("整文件 sha256 不匹配（客户端 %s，实测 %s）", state.Sha256, sum))
 		return
 	}
-	finishVerify(name, sum, true, nil)
+	finishVerify(taskID, name, sum, true, nil)
 }
 
-func finishVerify(name, sum string, ok bool, cause error) {
+func finishVerify(taskID string, name string, sum string, ok bool, cause error) {
 	uploadMu.Lock()
 	defer uploadMu.Unlock()
 
 	rec, err := readImageRecord(name)
 	if err != nil {
-		removeMeta(name) // 记录已被用户删除，清理残留状态
+		removeTaskFiles(taskID, name) // 记录已被用户删除，清理残留状态
 		return
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -655,7 +722,7 @@ func finishVerify(name, sum string, ok bool, cause error) {
 		log.Warnf("镜像包校验失败: %s: %v（文件保留，可用 DELETE /images 清理）", name, cause)
 	}
 	_ = writeImageRecord(rec)
-	removeMeta(name)
+	removeTaskFiles(taskID, name)
 }
 
 // ======================= cancel =======================
@@ -669,19 +736,22 @@ func uploadCancelHandler(c *gin.Context) {
 	uploadMu.Lock()
 	defer uploadMu.Unlock()
 
-	// 已经完成的成品不因 cancel 被删掉（避免误删 ready 文件）
-	if _, err := os.Stat(imageRecordPath(name)); err != nil {
-		os.Remove(finalFilePath(name))
+	taskID, taskExists := findTaskIDByName(name)
+	if taskExists {
+		// 已经完成的成品不因 cancel 被删掉（避免误删 ready 文件）
+		if _, err := os.Stat(imageRecordPath(name)); err != nil {
+			_ = os.Remove(taskFinalPath(taskID, name))
+		}
+		removeTaskFiles(taskID, name)
 	}
-	removeMeta(name)
 	log.Infof("上传已取消: %s", name)
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
-// removeMeta 清理 .meta 下的位图与状态文件。
-func removeMeta(name string) {
-	_ = os.Remove(bitmapPath(name))
-	_ = os.Remove(metaJSONPath(name))
+// removeTaskFiles 清理任务目录内的位图与状态文件（就绪成品保留最终文件）。
+func removeTaskFiles(taskID string, name string) {
+	_ = os.Remove(taskStatePath(taskID, name))
+	_ = os.Remove(taskBitmapPath(taskID, name))
 }
 
 // sanitizeUploadFilename 去掉路径成分并拒绝 .. / 空文件名。

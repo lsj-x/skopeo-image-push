@@ -136,24 +136,42 @@ func apiUsageHandler(c *gin.Context) {
     c.JSON(http.StatusOK, gin.H{"ok": true, "files": files, "bytes": bytes})
 }
 
-// totalUploadUsage 统计上传目录下的文件总大小与数量（跳过隐藏项与目录）。
+// totalUploadUsage 统计各存储区（tasks / local_repo / downloads）下的镜像文件总大小与数量。
 func totalUploadUsage() (int64, int) {
-    entries, err := os.ReadDir(uploadDir)
-    if err != nil {
-        return 0, 0
-    }
-    var total int64
-    count := 0
-    for _, e := range entries {
-        if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
-            continue
-        }
-        if info, err := e.Info(); err == nil {
-            total += info.Size()
-            count++
-        }
-    }
-    return total, count
+	var total int64
+	count := 0
+	roots := []string{tasksRoot, localRepoDir, downloadDir}
+	for _, root := range roots {
+		collectUsageFiles(root, func(p string) {
+			base := filepath.Base(p)
+			if strings.HasSuffix(base, ".json") || strings.HasSuffix(base, ".bitmap") || strings.HasSuffix(base, ".tmp") {
+				return
+			}
+			if info, err := os.Stat(p); err == nil {
+				total += info.Size()
+				count++
+			}
+		})
+	}
+	return total, count
+}
+
+// collectUsageFiles 递归收集目录下非隐藏文件的绝对路径。
+func collectUsageFiles(dir string, fn func(string)) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			collectUsageFiles(filepath.Join(dir, e.Name()), fn)
+			continue
+		}
+		if strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		fn(filepath.Join(dir, e.Name()))
+	}
 }
 
 // ======================= 对标 skopeo 的 REST API =======================
@@ -700,7 +718,7 @@ func handleCommand(s *melody.Session, command string) error {
 		}()
 		return s.Write([]byte("推送中\n"))
 	case "ls":
-		return s.Write([]byte(listFiles(uploadDir)))
+		return s.Write([]byte(listFiles(tasksRoot)))
 	case "help":
 		return s.Write([]byte(help()))
 	default:
@@ -727,19 +745,16 @@ Available commands:
 }
 
 func listFiles(dir string) []byte {
-	files, err := os.ReadDir(dir)
-	if err != nil {
-		return []byte(fmt.Sprintf("failed to list files: %v", err))
-	}
-
 	var fileList string
-	for _, file := range files {
-		if file.IsDir() || strings.HasPrefix(file.Name(), ".") {
-			continue
+	collectUsageFiles(dir, func(p string) {
+		base := filepath.Base(p)
+		if strings.HasSuffix(base, ".json") || strings.HasSuffix(base, ".bitmap") || strings.HasSuffix(base, ".tmp") {
+			return
 		}
-		// 获取文件的绝对路径
-		filePath := filepath.Join(dir, file.Name())
-		fileList += filePath + "\n"
+		fileList += p + "\n"
+	})
+	if fileList == "" {
+		fileList = "no files"
 	}
 	return []byte(fileList)
 }
