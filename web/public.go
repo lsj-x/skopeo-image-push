@@ -93,11 +93,11 @@ func skopeoCopyArgs(extra []string, parallel int, src, dst string) []string {
 // pullJob 导出任务：拉取镜像到本地下载区（受 MAX_PULL_CONCURRENCY 限流）。
 type pullJob struct {
 	taskID   string
-	tarFile  string
 	src      string
 	saveTo   string
 	username string
 	password string
+	parallel int
 }
 
 func envDuration(key string, def time.Duration) time.Duration {
@@ -173,6 +173,11 @@ func Server(port string) {
 		api.POST("/api/registry-test", registryTestHandler)         // 测试仓库连通性
 		api.POST("/api/registry-auth-test", registryAuthTestHandler) // 测试账号登录
 		api.GET("/api/status", apiStatusHandler) // v3：四维队列实时状态
+
+		// v3 镜像下载工作台
+		api.POST("/api/pull", apiPullHandler)              // 创建导出任务（导出队列限流）
+		api.GET("/api/pull/:taskId/file", apiPullFileHandler) // 流式下载导出文件（下载限流）
+		api.GET("/api/pull/:taskId/log", apiPullLogHandler)   // 任务日志快照
 
 		// WebSocket 路由
 		m := melody.New() // melody用于实现WebSocket功能
@@ -967,23 +972,59 @@ func startPullWorkers() {
 }
 
 // executePullJob 执行一次 skopeo copy：源镜像 -> docker-archive 本地 tarball（下载区任务目录）。
-func executePullJob(j pullJob) error {
+// 输出走任务日志，支持按 TaskID 取消与前端实时展示。
+func executePullJob(j pullJob) {
 	ctx, cancel := context.WithTimeout(context.Background(), skopeoTimeout)
 	defer cancel()
+	taskLogSetCancel(j.taskID, cancel)
+	taskLogSetStatus(j.taskID, "running")
+	emit := func(b []byte) { taskLogAppend(j.taskID, string(b)) }
+
 	if err := os.MkdirAll(filepath.Dir(j.saveTo), 0o755); err != nil {
-		return err
+		emit([]byte("[失败] 创建下载目录失败: " + err.Error() + "\n"))
+		taskLogSetStatus(j.taskID, "failed")
+		return
 	}
-	// v3：导出期间标记文件活跃（pulling），禁止误删
+	// v3：导出期间标记文件活跃（pulling），防止误删
 	markFileActive(j.saveTo, "pulling")
 	defer markFileIdle(j.saveTo)
-	cmd := exec.CommandContext(ctx, "skopeo", "copy", "--src-tls-verify=false", "--dest-tls-verify=false", "docker://"+j.src, "docker-archive:"+j.saveTo)
-	var stdout, stderr strings.Builder
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("skopeo pull failed: %s", strings.TrimSpace(stderr.String()))
+
+	extra := []string{"--src-tls-verify=false", "--dest-tls-verify=false"}
+	if j.username != "" || j.password != "" {
+		extra = append(extra, "--src-creds", j.username+":"+j.password)
 	}
-	return nil
+	copyArgs := skopeoCopyArgs(extra, j.parallel, "docker://"+j.src, "docker-archive:"+j.saveTo)
+
+	emit([]byte("[导出中] 源镜像: " + j.src + "\n"))
+	displayArgs := append([]string{"skopeo"}, copyArgs...)
+	if j.password != "" {
+		for i, a := range displayArgs {
+			if a == j.username+":"+j.password {
+				displayArgs[i] = j.username + ":****"
+			}
+		}
+	}
+	emit([]byte("  $ " + strings.Join(displayArgs, " ") + "\n"))
+
+	cmd := exec.CommandContext(ctx, "skopeo", copyArgs...)
+	if err := executeDockerTarPush(emit, cmd, j.password); err != nil {
+		switch {
+		case ctx.Err() == context.DeadlineExceeded:
+			emit([]byte("\n[失败] 导出超时（超过 " + skopeoTimeout.String() + "）\n"))
+			taskLogSetStatus(j.taskID, "failed")
+		case ctx.Err() == context.Canceled:
+			emit([]byte("\n[已终止] 导出任务已被手动取消\n"))
+			taskLogSetStatus(j.taskID, "canceled")
+		default:
+			emit([]byte("\n[失败] 导出失败: " + err.Error() + "\n"))
+			taskLogSetStatus(j.taskID, "failed")
+		}
+		return
+	}
+	emit([]byte("\n[成功] 导出完成: " + j.saveTo + "\n"))
+	if taskLogStatusOf(j.taskID) != "canceled" {
+		taskLogSetStatus(j.taskID, "done")
+	}
 }
 
 func help() string {

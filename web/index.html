@@ -208,6 +208,10 @@
         </div>
       </div>
       <nav class="nav">
+        <button class="nav-item" data-page="pull" onclick="switchPage('pull', this)">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          镜像下载
+        </button>
         <button class="nav-item active" data-page="upload" onclick="switchPage('upload', this)">
           <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
           镜像上传
@@ -248,6 +252,71 @@
           <span>⬇️ 下载队列：<b id="qDownload">- / -</b></span>
         </div>
       </div>
+
+      <!-- ========== 镜像下载 ========== -->
+      <section id="page-pull" class="page">
+        <div class="page-title">镜像下载</div>
+        <div class="page-desc">从 Registry 导出镜像为离线 tar 包，导出完成后可下载到本地（受导出/下载队列限流）。</div>
+
+        <div class="grid gap-6 lg:grid-cols-6">
+          <!-- 左侧：配置与操作 -->
+          <div class="lg:col-span-2 compact space-y-3">
+            <div class="card card-pad">
+              <div class="card-title">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#4f46e5" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                导出配置
+              </div>
+              <div class="space-y-3">
+                <div class="field">
+                  <label>源镜像地址</label>
+                  <input type="text" id="pullSource" class="input" placeholder="如 127.0.0.1:5000/library/nginx:latest">
+                </div>
+                <div class="field">
+                  <label>源仓库账号（可选）</label>
+                  <input type="text" id="pullUser" class="input" placeholder="账号">
+                </div>
+                <div class="field">
+                  <label>源仓库密码（可选）</label>
+                  <input type="password" id="pullPass" class="input" placeholder="密码">
+                </div>
+                <div class="field">
+                  <label>导出文件名（可选）</label>
+                  <input type="text" id="pullSaveName" class="input" placeholder="不填默认使用镜像名">
+                </div>
+                <div class="field">
+                  <label>并发层数 (Image Parallel Copies)</label>
+                  <select id="pullParallel" class="select">
+                    <option value="2">2</option>
+                    <option value="4" selected>4</option>
+                    <option value="8">8</option>
+                    <option value="16">16</option>
+                  </select>
+                </div>
+              </div>
+              <div class="flex gap-3 mt-3">
+                <button type="button" id="pullStartBtn" onclick="startPull()" class="btn btn-primary flex-1">开始导出</button>
+                <button type="button" onclick="cancelPull()" class="btn btn-danger">取消</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 右侧：实时日志 + 下载 -->
+          <div class="lg:col-span-4">
+            <div class="card card-pad" style="height:100%">
+              <div class="card-title flex items-center justify-between" style="align-items:center;">
+                <span>导出日志</span>
+                <span id="pullStatus" class="text-xs text-gray-500">未开始</span>
+              </div>
+              <div class="text-xs text-gray-500 mb-2">TaskID：<span id="pullTaskId">-</span></div>
+              <pre id="pullLog" class="font-mono bg-gray-900 text-gray-100 p-3 rounded overflow-auto whitespace-pre-wrap" style="height:320px; font-size:12px;"></pre>
+              <div id="pullDownloadWrap" class="mt-3" style="display:none;">
+                <button type="button" class="btn btn-primary" onclick="downloadPullFile()">⬇️ 下载文件到本地</button>
+                <span class="text-sm text-gray-500 ml-2" id="pullFileName"></span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
 
       <!-- ========== 镜像上传 ========== -->
       <section id="page-upload" class="page active">
@@ -1857,6 +1926,99 @@
           if (el) el.textContent = files > 0 ? '当前上传占用：约 ' + fmtBytes(bytes) + '（' + files + ' 个文件）' : '当前上传占用：0 B（没有上传文件）';
         })
         .catch(() => { if (el) el.textContent = '当前上传占用：-'; });
+    }
+
+    // ======================= v3 镜像下载工作台 =======================
+    let pullTaskId = null;
+    let pullFileName = '';
+    let pullSocket = null;
+
+    function setPullStatus(text, cls) {
+      const el = document.getElementById('pullStatus');
+      if (!el) return;
+      el.textContent = text;
+      el.className = 'text-xs ' + (cls || 'text-gray-500');
+    }
+
+    async function startPull() {
+      const source = document.getElementById('pullSource').value.trim();
+      if (!source) { showAlert('请填写源镜像地址'); return; }
+      lockButton(document.getElementById('pullStartBtn'), 2500);
+      const payload = {
+        source: source,
+        username: document.getElementById('pullUser').value.trim(),
+        password: document.getElementById('pullPass').value,
+        saveFileName: document.getElementById('pullSaveName').value.trim(),
+        parallel: parseInt(document.getElementById('pullParallel').value, 10) || 4
+      };
+      try {
+        const res = await axios.post('/api/pull', payload);
+        pullTaskId = res.data.taskId;
+        pullFileName = res.data.saveFileName || (source.split('/').pop() + '.tar');
+        document.getElementById('pullTaskId').textContent = pullTaskId;
+        document.getElementById('pullFileName').textContent = pullFileName;
+        document.getElementById('pullLog').textContent = '';
+        document.getElementById('pullDownloadWrap').style.display = 'none';
+        setPullStatus('导出中…', 'text-yellow-600');
+        connectPullWs(pullTaskId);
+      } catch (err) {
+        const msg = err.response && err.response.data && err.response.data.error;
+        showAlert(msg || '创建导出任务失败，请重试');
+      }
+    }
+
+    function connectPullWs(taskId) {
+      if (pullSocket) { try { pullSocket.close(); } catch (e) {} }
+      const t = authToken();
+      const params = [];
+      if (t) params.push('token=' + encodeURIComponent(t));
+      params.push('taskId=' + encodeURIComponent(taskId));
+      pullSocket = new WebSocket(wsBase + '?' + params.join('&'));
+      pullSocket.onmessage = (event) => {
+        const el = document.getElementById('pullLog');
+        el.textContent += event.data;
+        el.scrollTop = el.scrollHeight;
+        const text = event.data;
+        if (text.includes('[成功]')) {
+          setPullStatus('已完成', 'text-green-600');
+          document.getElementById('pullDownloadWrap').style.display = 'block';
+        } else if (text.includes('[失败]')) {
+          setPullStatus('失败', 'text-red-600');
+        } else if (text.includes('[已终止]')) {
+          setPullStatus('已取消', 'text-gray-600');
+        }
+      };
+    }
+
+    function cancelPull() {
+      if (!pullTaskId) { showAlert('当前没有导出任务'); return; }
+      if (pullSocket && pullSocket.readyState === 1) {
+        pullSocket.send('cancel ' + pullTaskId);
+      }
+    }
+
+    async function downloadPullFile() {
+      if (!pullTaskId) return;
+      try {
+        const res = await axios.get('/api/pull/' + encodeURIComponent(pullTaskId) + '/file', { responseType: 'blob' });
+        const url = URL.createObjectURL(res.data);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = pullFileName || 'image.tar';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+      } catch (err) {
+        const status = err.response && err.response.status;
+        if (status === 404) {
+          showAlert('该文件已被其他用户删除，列表已刷新');
+        } else if (status === 429) {
+          showAlert('下载并发已满，请稍后再试');
+        } else {
+          showAlert('下载失败，请重试');
+        }
+      }
     }
 
     function getData() {
