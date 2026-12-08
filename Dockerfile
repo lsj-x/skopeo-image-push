@@ -1,6 +1,9 @@
 # 第一阶段：构建阶段
 FROM golang:1.22-alpine AS builder
 
+# 国内加速：Go 模块走 goproxy.cn（失败回退 direct）
+ENV GOPROXY=https://goproxy.cn,direct
+
 # 设置工作目录
 WORKDIR /app
 
