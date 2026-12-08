@@ -60,7 +60,7 @@
 
     /* 右侧内容 */
     .main { flex: 1; background: #f3f4f6; min-width: 0; }
-    .page { display: none; padding: 24px; max-width: none; margin: 0; }
+    .page { display: none; padding: 24px; padding-top: 12px; max-width: none; margin: 0; }
     .page.active { display: block; }
     .page-title { font-size: 22px; font-weight: 700; color: #111827; margin-bottom: 4px; }
     .page-desc { color: #6b7280; font-size: 13px; margin-bottom: 22px; }
@@ -208,10 +208,6 @@
         </div>
       </div>
       <nav class="nav">
-        <button class="nav-item" data-page="pull" onclick="switchPage('pull', this)">
-          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-          镜像下载
-        </button>
         <button class="nav-item active" data-page="upload" onclick="switchPage('upload', this)">
           <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
           镜像上传
@@ -219,6 +215,10 @@
         <button class="nav-item" data-page="manage" onclick="switchPage('manage', this)">
           <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v4a1 1 0 0 0 .3.7l9 9a1 1 0 0 0 1.4 0l4.9-4.9a1 1 0 0 0 0-1.4l-9-9A1 1 0 0 0 9.7 5H4a1 1 0 0 0-1 1z"/><circle cx="7.5" cy="11.5" r=".5"/></svg>
           镜像管理
+        </button>
+        <button class="nav-item" data-page="pull" onclick="switchPage('pull', this)">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          镜像下载
         </button>
         <button class="nav-item" data-page="records" onclick="switchPage('records', this)">
           <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
@@ -242,14 +242,14 @@
     <!-- ======================= 右侧主内容 ======================= -->
     <main class="main">
 
-      <!-- v3：四维队列实时状态看板 -->
-      <div class="card card-pad mb-4" id="queueBoard">
-        <div class="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-gray-700">
-          <span class="font-semibold">系统负载</span>
-          <span>📥 上传队列：<b id="qUpload">- / -</b></span>
-          <span>🚀 推送队列：<b id="qPush">- / -</b></span>
-          <span>📦 导出队列：<b id="qPull">- / -</b></span>
-          <span>⬇️ 下载队列：<b id="qDownload">- / -</b></span>
+      <!-- v3：四维队列实时状态看板（紧凑单行） -->
+      <div class="card" id="queueBoard" style="margin:0 16px 6px; padding:5px 12px; border-radius:8px;">
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-1" style="font-size:12px; line-height:18px; color:#4b5563;">
+          <span style="font-weight:600; color:#111827;">系统负载</span>
+          <span>📥 上传：<b id="qUpload">- / -</b></span>
+          <span>🚀 推送：<b id="qPush">- / -</b></span>
+          <span>📦 导出：<b id="qPull">- / -</b></span>
+          <span>⬇️ 下载：<b id="qDownload">- / -</b></span>
         </div>
       </div>
 
@@ -1844,10 +1844,12 @@
       const end = start + pageSize;
       const slice = pageData.slice(start, end);
 
-      // 下拉框始终放全量（推送选择不受分页影响），只列已完成校验（ready）的镜像包
+      // 下拉框始终放全量（推送选择不受分页影响）：
+      // 网页上传要求已完成校验（ready）；服务器公共区/下载区只要空闲即可推送（v3）
       imageFileSelect.innerHTML = '<option value="">选择镜像包</option>';
       pageData.forEach(r => {
-        if (r.status !== 'ready') return;
+        const pushable = r.status === 'ready' || r.status === 'local' || r.status === 'done';
+        if (!pushable) return;
         const option = document.createElement('option');
         option.value = r.filePath || r.address;
         option.textContent = r.displayName || r.name;

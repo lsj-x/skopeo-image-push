@@ -75,16 +75,43 @@ type pushJob struct {
 	parallel    int // v3：--image-parallel-copies 并发层数
 }
 
+// skopeoHelpOnce 懒加载 skopeo copy --help 输出，用于探测当前版本支持哪些参数。
+var (
+	skopeoHelpOnce sync.Once
+	skopeoHelpText string
+)
+
+// skopeoSupports 判断当前 skopeo 是否支持某参数（老版本缺少 --image-parallel-copies / --tmpdir）。
+func skopeoSupports(flag string) bool {
+	skopeoHelpOnce.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		out, _ := exec.CommandContext(ctx, "skopeo", "copy", "--help").CombinedOutput()
+		skopeoHelpText = string(out)
+	})
+	return strings.Contains(skopeoHelpText, flag)
+}
+
 // skopeoCopyArgs 构造统一的 skopeo copy 参数（v3 需求 8）：
 // 强制 --all（全架构）、--retry-times、--image-parallel-copies；
 // 临时目录可用时追加 --tmpdir，避免写入容器临时层。extra 为各调用方的 TLS/凭据参数。
+// 以上参数均按当前 skopeo 版本能力探测结果拼接，兼容旧版本。
 func skopeoCopyArgs(extra []string, parallel int, src, dst string) []string {
 	if parallel <= 0 {
 		parallel = 4
 	}
-	args := []string{"copy", "--all", "--retry-times", strconv.Itoa(skopeoRetryTimes), "--image-parallel-copies", strconv.Itoa(parallel)}
+	args := []string{"copy"}
+	if skopeoSupports("--all") {
+		args = append(args, "--all")
+	}
+	if skopeoSupports("--retry-times") {
+		args = append(args, "--retry-times", strconv.Itoa(skopeoRetryTimes))
+	}
+	if skopeoSupports("--image-parallel-copies") {
+		args = append(args, "--image-parallel-copies", strconv.Itoa(parallel))
+	}
 	args = append(args, extra...)
-	if st, err := os.Stat(skopeoTmpDir); err == nil && st.IsDir() {
+	if st, err := os.Stat(skopeoTmpDir); err == nil && st.IsDir() && skopeoSupports("--tmpdir") {
 		args = append(args, "--tmpdir", skopeoTmpDir)
 	}
 	return append(args, src, dst)
@@ -796,10 +823,23 @@ func handleCommand(s *melody.Session, command string) error {
 			return s.Write([]byte("请参考：image-push 镜像包 仓库地址 前缀 镜像名 tag 账号 密码 skipSSL [deleteAfter]\n"))
 		}
 		tarFile := parts[1]
-		// v2 闸门：只允许推送已完成校验（status=ready）的镜像包，防止把半成品推出去
+		// v3 闸门：网页上传区要求已完成校验（status=ready），防止半成品推出；
+		// 服务器公共区 / 镜像下载区的文件没有校验记录，只要文件真实存在即允许推送。
 		archiveName := filepath.Base(tarFile)
 		rec, recErr := readImageRecord(archiveName)
-		if recErr != nil || rec.Status != imageStatusReady {
+		ready := recErr == nil && rec.Status == imageStatusReady
+		if !ready {
+			abs := activeKey(tarFile)
+			for _, root := range []string{localRepoDir, downloadDir} {
+				if rel, err := filepath.Rel(activeKey(root), abs); err == nil && !strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel) {
+					if st, serr := os.Stat(abs); serr == nil && st.Mode().IsRegular() {
+						ready = true
+					}
+					break
+				}
+			}
+		}
+		if !ready {
 			status := "不存在"
 			if rec != nil {
 				status = rec.Status
@@ -1008,12 +1048,14 @@ func executePullJob(j pullJob) {
 
 	cmd := exec.CommandContext(ctx, "skopeo", copyArgs...)
 	if err := executeDockerTarPush(emit, cmd, j.password); err != nil {
+		// v3：失败/取消时清理半成品 tar，避免残包被误当作可推送的完整镜像
+		_ = os.Remove(j.saveTo)
 		switch {
 		case ctx.Err() == context.DeadlineExceeded:
-			emit([]byte("\n[失败] 导出超时（超过 " + skopeoTimeout.String() + "）\n"))
+			emit([]byte("\n[失败] 导出超时（超过 " + skopeoTimeout.String() + "），已清理半成品文件\n"))
 			taskLogSetStatus(j.taskID, "failed")
 		case ctx.Err() == context.Canceled:
-			emit([]byte("\n[已终止] 导出任务已被手动取消\n"))
+			emit([]byte("\n[已终止] 导出任务已被手动取消，已清理半成品文件\n"))
 			taskLogSetStatus(j.taskID, "canceled")
 		default:
 			emit([]byte("\n[失败] 导出失败: " + err.Error() + "\n"))
