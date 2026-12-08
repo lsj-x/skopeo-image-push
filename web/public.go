@@ -1035,6 +1035,12 @@ func executePullJob(j pullJob) {
 		taskLogSetStatus(j.taskID, "failed")
 		return
 	}
+	// v3.1：拉起 skopeo 前二次校验目标目录仍可用（目录可能被清理/挂载丢失）
+	if st, statErr := os.Stat(filepath.Dir(j.saveTo)); statErr != nil || !st.IsDir() {
+		emit([]byte("[失败] 下载目录不可用，任务结束\n"))
+		taskLogSetStatus(j.taskID, "failed")
+		return
+	}
 	// v3：导出期间标记文件活跃（pulling），防止误删
 	markFileActive(j.saveTo, "pulling")
 	defer markFileIdle(j.saveTo)
@@ -1060,6 +1066,7 @@ func executePullJob(j pullJob) {
 	if err := executeDockerTarPush(emit, cmd, j.password); err != nil {
 		// v3：失败/取消时清理半成品 tar，避免残包被误当作可推送的完整镜像
 		_ = os.Remove(j.saveTo)
+		invalidateFilesCache()
 		switch {
 		case ctx.Err() == context.DeadlineExceeded:
 			emit([]byte("\n[失败] 导出超时（超过 " + skopeoTimeout.String() + "），已清理半成品文件\n"))
@@ -1074,6 +1081,7 @@ func executePullJob(j pullJob) {
 		return
 	}
 	emit([]byte("\n[成功] 导出完成: " + j.saveTo + "\n"))
+	invalidateFilesCache()
 	if taskLogStatusOf(j.taskID) != "canceled" {
 		taskLogSetStatus(j.taskID, "done")
 	}

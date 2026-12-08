@@ -70,8 +70,11 @@ func isManagedPath(abs string) bool {
 	return false
 }
 
-// cleanupAfterFileDelete 删除文件后清理其关联的上传任务/下载任务元数据。
+// cleanupAfterFileDelete 删除文件后清理其关联的上传任务/下载任务元数据，
+// 并同步移除活跃标记、失效文件列表缓存（v3.1：防止幽灵状态与缓存残留）。
 func cleanupAfterFileDelete(abs string) {
+	markFileIdle(abs)
+	defer invalidateFilesCache()
 	// 网页上传区：tasks/<TaskID>/<name>
 	if rel, err := filepath.Rel(activeKey(tasksRoot), abs); err == nil && !strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel) {
 		parts := strings.Split(filepath.ToSlash(rel), "/")

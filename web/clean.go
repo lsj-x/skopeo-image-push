@@ -12,6 +12,8 @@ import (
 //   - local_repo/<name>：仅删除该文件（服务器公共区可能还有别的文件）
 func cleanupPushedFile(p string) error {
 	abs := activeKey(p)
+	markFileIdle(abs)
+	defer invalidateFilesCache()
 
 	if rel, err := filepath.Rel(activeKey(tasksRoot), abs); err == nil && !strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel) {
 		parts := strings.Split(filepath.ToSlash(rel), "/")

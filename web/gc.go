@@ -94,6 +94,9 @@ func gcOnce(maxIdle time.Duration, now time.Time) int {
 		}
 	}
 	warnOrphans()
+	if removed > 0 {
+		invalidateFilesCache()
+	}
 	return removed
 }
 

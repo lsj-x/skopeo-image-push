@@ -73,11 +73,14 @@ func listImageRecords() []imageRecord {
 
 // removeImageRecord 删除镜像记录与对应任务文件（忽略不存在）。
 func removeImageRecord(name string) {
+	defer invalidateFilesCache()
 	rec, err := readImageRecord(name)
 	if err == nil && rec.TaskID != "" {
-		_ = os.Remove(taskFinalPath(rec.TaskID, rec.Name))
+		p := taskFinalPath(rec.TaskID, rec.Name)
+		_ = os.Remove(p)
 		_ = os.Remove(taskStatePath(rec.TaskID, rec.Name))
 		_ = os.Remove(taskBitmapPath(rec.TaskID, rec.Name))
+		markFileIdle(p)
 	}
 	_ = os.Remove(imageRecordPath(name))
 	if err != nil {

@@ -36,6 +36,7 @@ func newTestRouter(t *testing.T) *gin.Engine {
 	uploadGCHours = 24
 	_ = os.MkdirAll(tasksRoot, 0o755)
 	_ = os.MkdirAll(localRepoDir, 0o755)
+	invalidateFilesCache()
 
 	r := gin.New()
 	registerUploadRoutes(r.Group(""))
@@ -618,6 +619,7 @@ func TestApiFilesFlattened(t *testing.T) {
 	if err := os.WriteFile(downloadTaskPath("task-dl", "dl.tar"), []byte("dl"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	invalidateFilesCache()
 
 	req = httptest.NewRequest(http.MethodGet, "/api/files", nil)
 	w = httptest.NewRecorder()

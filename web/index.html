@@ -1633,11 +1633,15 @@
               const d = JSON.parse(xhr.responseText);
               if (d && d.error) detail = d.error;
             } catch (e) {}
+            let msg;
             if (xhr.status === 429) {
-              reject(new Error('服务器上传并发已满，请稍后重试（已传分片可断点续传）'));
+              msg = '服务器上传并发已满，请稍后重试（已传分片可断点续传）';
             } else {
-              reject(new Error('分片上传失败（HTTP ' + xhr.status + '）：' + (detail || '请重试')));
+              msg = '分片上传失败（HTTP ' + xhr.status + '）：' + (detail || '请重试');
             }
+            const err = new Error(msg);
+            err.status = xhr.status;
+            reject(err);
           }
         };
         xhr.onerror = function() { reject(new Error('网络中断（服务可能已重启，重新选择同一文件可断点续传）')); };
@@ -1670,7 +1674,7 @@
         formData.append('file', blob, st.name + '.part');
 
         let lastLoaded = 0;
-        await postChunkXHR(formData, (loaded) => {
+        const onProgress = (loaded) => {
           const delta = loaded - lastLoaded;
           if (delta > 0) {
             lastLoaded = loaded;
@@ -1687,7 +1691,30 @@
             }
             setUploadUI(`上传中... ${Math.min(100, Math.floor((st.uploadedBytes / st.totalBytes) * 100))}%`);
           }
-        });
+        };
+        // v3.1：429 不直接报错，置为“等待中”并自动重试（最多 20 次，每次 3 秒）
+        const beforeBytes = st.uploadedBytes;
+        let waitCount = 0;
+        for (;;) {
+          try {
+            await postChunkXHR(formData, onProgress);
+            break;
+          } catch (err) {
+            if (err && err.status === 429 && !st.cancelled && !st.paused && waitCount < 20) {
+              waitCount++;
+              lastLoaded = 0;
+              st.uploadedBytes = beforeBytes;
+              st.windowBytes = 0;
+              st.windowStart = Date.now();
+              setUploadUI(`等待上传…（服务器并发已满，${waitCount}/20 后重试）`);
+              await sleep(3000);
+              if (st.cancelled) return;
+              if (st.paused) { setUploadUI('已暂停'); return; }
+              continue;
+            }
+            throw err;
+          }
+        }
         st.missingSet.delete(i);
       }
 
@@ -2262,6 +2289,9 @@
 
     async function downloadPullFile() {
       if (!pullTaskId) return;
+      const btn = document.querySelector('button[onclick*="downloadPullFile"]');
+      const oldText = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '下载中…'; }
       try {
         const res = await axios.get('/api/pull/' + encodeURIComponent(pullTaskId) + '/file', { responseType: 'blob' });
         const url = URL.createObjectURL(res.data);
@@ -2283,6 +2313,8 @@
         } else {
           showAlert('下载失败（HTTP ' + status + '），请重试');
         }
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = oldText; }
       }
     }
 

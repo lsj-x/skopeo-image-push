@@ -10,13 +10,15 @@ import (
 	"testing"
 )
 
-// 19. 导出文件名推导
+// 19. 导出文件名推导（v3.1：镜像名 + tag，如 nginx:v1 → nginx_v1）
 func TestDefaultSaveName(t *testing.T) {
 	cases := map[string]string{
-		"127.0.0.1:5000/library/nginx:latest": "nginx",
-		"docker://registry.example.com/a/b/c:v1":  "c",
-		"harbor.local/team/app":                   "app",
-		"nginx@sha256:abc":                        "nginx",
+		"127.0.0.1:5000/library/nginx:latest":    "nginx_latest",
+		"docker://registry.example.com/a/b/c:v1": "c_v1",
+		"harbor.local/team/app":                  "app",
+		"nginx@sha256:abc":                       "nginx",
+		"harbor.com:8443/nginx:v1":               "nginx_v1",
+		"registry.example.com/team/app:v1.2-rc1": "app_v1.2-rc1",
 	}
 	for in, want := range cases {
 		if got := defaultSaveName(in); got != want {
@@ -88,5 +90,18 @@ func TestApiPullAndFile(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusTooManyRequests {
 		t.Fatalf("下载并发超限应 429，实际 %d", w.Code)
+	}
+}
+
+// 21. 非法 TaskID → 400（v3.1：路径穿越防御）
+func TestPullFileInvalidTaskID(t *testing.T) {
+	r := newTestRouter(t)
+	for _, bad := range []string{"abc", "TASK12345678", "task-..-..-x"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/pull/"+bad+"/file", nil)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("非法 TaskID %q 应 400，实际 %d %s", bad, w.Code, w.Body.String())
+		}
 	}
 }

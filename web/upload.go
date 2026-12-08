@@ -734,6 +734,7 @@ func finishVerify(taskID string, name string, sum string, ok bool, cause error) 
 	_ = writeImageRecord(rec)
 	removeTaskFiles(taskID, name)
 	markFileIdle(taskFinalPath(taskID, name))
+	invalidateFilesCache()
 }
 
 // ======================= cancel =======================
@@ -755,6 +756,7 @@ func uploadCancelHandler(c *gin.Context) {
 		}
 		removeTaskFiles(taskID, name)
 		markFileIdle(taskFinalPath(taskID, name))
+		invalidateFilesCache()
 	}
 	log.Infof("上传已取消: %s", name)
 	c.JSON(http.StatusOK, gin.H{"ok": true})

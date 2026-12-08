@@ -22,22 +22,37 @@ type pullRequest struct {
 	Parallel     int    `json:"parallel"`     // 并发层数（2/4/8/16，默认4）
 }
 
-// defaultSaveName 从镜像地址推导导出文件名（去 tag/摘要，保留镜像名）。
+// defaultSaveName 从镜像地址推导导出文件名：镜像名 + tag（如 nginx:v1 → nginx_v1）。
+// 会先剥离 scheme、registry 端口与 digest，避免把冒号/斜杠带进文件名。
 func defaultSaveName(source string) string {
 	s := strings.TrimSpace(source)
 	s = strings.TrimPrefix(strings.TrimPrefix(s, "docker://"), "http://")
 	s = strings.TrimPrefix(strings.TrimPrefix(s, "https://"), "//")
-	// 去掉 @sha256:...
+	// 去掉 @sha256:...（digest 不参与文件名）
 	if i := strings.Index(s, "@"); i >= 0 {
 		s = s[:i]
 	}
-	// 去掉 :tag（注意 registry:port 的冒号在最后一个 / 之前）
+	// 提取 tag（注意 registry:port 的冒号在最后一个 / 之前）
+	tag := ""
 	if i := strings.LastIndex(s, ":"); i > strings.LastIndex(s, "/") {
+		tag = s[i+1:]
 		s = s[:i]
 	}
 	base := filepath.Base(s)
 	if base == "." || base == "/" || base == "" {
 		base = "image"
+	}
+	if tag != "" {
+		tag = strings.Map(func(r rune) rune {
+			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-' {
+				return r
+			}
+			return '-'
+		}, tag)
+		tag = strings.Trim(tag, ".-")
+		if tag != "" {
+			base += "_" + tag
+		}
 	}
 	return base
 }
@@ -130,6 +145,11 @@ func findPullFile(taskID string) (string, error) {
 // apiPullFileHandler GET /api/pull/:taskId/file：流式下载导出文件（受 MAX_DOWNLOAD_CONCURRENCY 限流）。
 func apiPullFileHandler(c *gin.Context) {
 	taskID := c.Param("taskId")
+	// v3.1：严格校验 TaskID 格式，非法参数直接 400，防止路径穿越探测
+	if !taskIDRe.MatchString(taskID) {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "非法 TaskID"})
+		return
+	}
 	p, err := findPullFile(taskID)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"ok": false, "error": "该文件已被其他用户删除，列表已刷新"})

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -141,7 +142,46 @@ func listFilesFlattened() []fileEntry {
 	sort.Slice(out, func(i, j int) bool { return out[i].ModifyTime > out[j].ModifyTime })
 	return out
 }
+
+// v3.1：文件列表短期缓存，减少多用户同时刷新时对三个目录的重复扫描。
+// 有任何文件变更（上传完成/删除/推送清理/导出完成）时调用 invalidateFilesCache 立即失效。
+const filesCacheTTL = 3 * time.Second
+
+var filesCache struct {
+	mu   sync.Mutex
+	at   time.Time
+	data []fileEntry
+}
+
+func invalidateFilesCache() {
+	filesCache.mu.Lock()
+	filesCache.at = time.Time{}
+	filesCache.data = nil
+	filesCache.mu.Unlock()
+}
+
+func cachedFilesFlattened() []fileEntry {
+	filesCache.mu.Lock()
+	if !filesCache.at.IsZero() && time.Since(filesCache.at) < filesCacheTTL {
+		out := make([]fileEntry, len(filesCache.data))
+		copy(out, filesCache.data)
+		filesCache.mu.Unlock()
+		return out
+	}
+	filesCache.mu.Unlock()
+
+	data := listFilesFlattened()
+	filesCache.mu.Lock()
+	filesCache.at = time.Now()
+	filesCache.data = data
+	filesCache.mu.Unlock()
+
+	out := make([]fileEntry, len(data))
+	copy(out, data)
+	return out
+}
+
 // GET /api/files -> 全局拍平文件列表（v3）
 func apiFilesHandler(c *gin.Context) {
-	c.JSON(http.StatusOK, listFilesFlattened())
+	c.JSON(http.StatusOK, cachedFilesFlattened())
 }
