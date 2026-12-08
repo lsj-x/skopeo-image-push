@@ -85,13 +85,21 @@ func apiPullHandler(c *gin.Context) {
 		return
 	}
 
-	pullJobs <- pullJob{
+	job := pullJob{
 		taskID:   taskID,
 		src:      src,
 		saveTo:   saveTo,
 		username: req.Username,
 		password: req.Password,
 		parallel: parallel,
+	}
+	// 队列满时立即返回 429，避免请求一直挂起、前端误以为没反应
+	select {
+	case pullJobs <- job:
+	default:
+		_ = os.RemoveAll(filepath.Dir(saveTo))
+		c.JSON(http.StatusTooManyRequests, gin.H{"ok": false, "error": "导出队列已满（最多排队 64 个），请稍后重试"})
+		return
 	}
 	log.Infof("导出任务入队: task=%s src=%s -> %s", taskID, src, saveTo)
 	c.JSON(http.StatusOK, gin.H{"ok": true, "taskId": taskID, "saveFileName": name, "status": "pulling"})

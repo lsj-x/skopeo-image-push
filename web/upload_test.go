@@ -680,6 +680,28 @@ func TestApiStatus(t *testing.T) {
 	}
 }
 
+// 14. 导出队列满 → 立即 429 并明确报错（避免请求挂起、前端误以为没反应）
+func TestPullQueueFull(t *testing.T) {
+	r := newTestRouter(t)
+	old := pullJobs
+	pullJobs = make(chan pullJob) // 无缓冲且无消费者，模拟队列已满
+	defer func() { pullJobs = old }()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/pull",
+		bytes.NewBufferString(`{"source":"127.0.0.1:5000/library/nginx:latest"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("队列满应返回 429，实际 %d，body=%s", w.Code, w.Body.String())
+	}
+	var body map[string]any
+	_ = json.Unmarshal(w.Body.Bytes(), &body)
+	if msg, _ := body["error"].(string); msg == "" {
+		t.Fatalf("429 响应应包含明确错误信息: %s", w.Body.String())
+	}
+}
+
 // 13. 上传并发超限 → chunk 返回 429，释放后恢复
 func TestUploadConcurrencyLimit(t *testing.T) {
 	r := newTestRouter(t)

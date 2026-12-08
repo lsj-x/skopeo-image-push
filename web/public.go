@@ -48,17 +48,17 @@ var (
 	maxDownloadConcurrency = envInt("MAX_DOWNLOAD_CONCURRENCY", 3)
 
 	// v3：推送任务 worker 池（上限 MAX_PUSH_CONCURRENCY）
-	pushJobs     = make(chan pushJob, 64)
+	pushJobs    = make(chan pushJob, 64)
 	pushRunning int32
 	// v3：导出（拉镜像到本地）任务 worker 池（上限 MAX_PULL_CONCURRENCY）
-	pullJobs     = make(chan pullJob, 64)
+	pullJobs    = make(chan pullJob, 64)
 	pullRunning int32
 
 	// v3：上传分片并发限制（每个 /api/upload/chunk 请求占用一个并发位）
 	uploadSlots = make(chan struct{}, maxUploadConcurrency)
 
 	// v3：浏览器文件下载流并发限制
-	downloadSlots  = make(chan struct{}, envInt("MAX_DOWNLOAD_CONCURRENCY", 3))
+	downloadSlots   = make(chan struct{}, envInt("MAX_DOWNLOAD_CONCURRENCY", 3))
 	downloadRunning int32
 )
 
@@ -192,17 +192,17 @@ func Server(port string) {
 		api.DELETE("/api/files", apiDeleteFilesHandler) // v3：删除/清空（活跃文件拦截）
 
 		// --- 对标 skopeo 的 REST API（镜像管理） ---
-		api.GET("/api/tags", apiListTags)    // skopeo list-tags
-		api.POST("/api/inspect", apiInspect) // skopeo inspect
-		api.POST("/api/copy", apiCopy)       // skopeo copy (registry->registry)
-		api.POST("/api/delete", apiDelete)   // skopeo delete
-		api.GET("/api/usage", apiUsageHandler) // 上传目录磁盘占用统计
-		api.POST("/api/registry-test", registryTestHandler)         // 测试仓库连通性
+		api.GET("/api/tags", apiListTags)                            // skopeo list-tags
+		api.POST("/api/inspect", apiInspect)                         // skopeo inspect
+		api.POST("/api/copy", apiCopy)                               // skopeo copy (registry->registry)
+		api.POST("/api/delete", apiDelete)                           // skopeo delete
+		api.GET("/api/usage", apiUsageHandler)                       // 上传目录磁盘占用统计
+		api.POST("/api/registry-test", registryTestHandler)          // 测试仓库连通性
 		api.POST("/api/registry-auth-test", registryAuthTestHandler) // 测试账号登录
-		api.GET("/api/status", apiStatusHandler) // v3：四维队列实时状态
+		api.GET("/api/status", apiStatusHandler)                     // v3：四维队列实时状态
 
 		// v3 镜像下载工作台
-		api.POST("/api/pull", apiPullHandler)              // 创建导出任务（导出队列限流）
+		api.POST("/api/pull", apiPullHandler)                 // 创建导出任务（导出队列限流）
 		api.GET("/api/pull/:taskId/file", apiPullFileHandler) // 流式下载导出文件（下载限流）
 		api.GET("/api/pull/:taskId/log", apiPullLogHandler)   // 任务日志快照
 
@@ -282,8 +282,8 @@ func releaseDownloadSlot() {
 
 // GET /api/usage -> 当前上传目录占用统计（文件数 + 总大小）
 func apiUsageHandler(c *gin.Context) {
-    bytes, files := totalUploadUsage()
-    c.JSON(http.StatusOK, gin.H{"ok": true, "files": files, "bytes": bytes})
+	bytes, files := totalUploadUsage()
+	c.JSON(http.StatusOK, gin.H{"ok": true, "files": files, "bytes": bytes})
 }
 
 // totalUploadUsage 统计各存储区（tasks / local_repo / downloads）下的镜像文件总大小与数量。
@@ -880,7 +880,7 @@ func handleCommand(s *melody.Session, command string) error {
 			tlsVerify = "false"
 		}
 		dest := fmt.Sprintf("docker://%s/%s/%s:%s", registry, prefix, image, tag)
-		pushJobs <- pushJob{
+		job := pushJob{
 			s:           s,
 			taskID:      taskID,
 			tarFile:     tarFile,
@@ -890,6 +890,16 @@ func handleCommand(s *melody.Session, command string) error {
 			password:    password,
 			deleteAfter: deleteAfter,
 			parallel:    parallel,
+		}
+		// v3：队列满时立即明确告知，避免命令看似发出却一直排队无响应
+		select {
+		case pushJobs <- job:
+		default:
+			if taskID != "" {
+				taskLogSetStatus(taskID, "failed")
+				taskLogAppend(taskID, "\n[失败] 推送队列已满（最多排队 64 个），请稍后重试\n")
+			}
+			return s.Write([]byte("[失败] 推送队列已满（最多排队 64 个），请稍后重试\n"))
 		}
 		if taskID != "" {
 			return s.Write([]byte("推送中\n任务ID: " + taskID + "（终端已切到该任务日志）\n"))
