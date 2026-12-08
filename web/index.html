@@ -1992,6 +1992,18 @@
     // v3：活跃状态集合——这些状态下禁止删除
     const ACTIVE_STATUS = new Set(['uploading', 'downloading', 'pulling', 'pushing', 'completing']);
 
+    // v3.1：文件管理下载（直链，浏览器原生下载，下载面板有进度）
+    function downloadFile(btn, path, name) {
+      lockButton(btn, 1500);
+      const t = authToken();
+      const a = document.createElement('a');
+      a.href = BASE_PATH + '/api/files/download?path=' + encodeURIComponent(path) + (t ? '&token=' + encodeURIComponent(t) : '');
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+
     // v3：清空全部空闲文件（后端跳过活跃文件）
     async function deleteFile(btn) {
       lockButton(btn || document.querySelector('button[onclick*="deleteFile"]'), 1500);
@@ -2135,7 +2147,8 @@
           const active = ACTIVE_STATUS.has(status);
           const actionHtml = active
             ? `<span class="text-xs text-gray-400" title="正在使用中，暂不能删除">${statusText(status)}</span>`
-            : `<button type="button" class="btn btn-red text-xs py-1 px-3" onclick="deleteOne(this, '${address.replace(/'/g, "\\'")}', '${name.replace(/'/g, "\\'")}')">删除</button>`;
+            : `<button type="button" class="btn btn-ghost text-xs py-1 px-3" onclick="downloadFile(this, '${address.replace(/'/g, "\\'")}', '${name.replace(/'/g, "\\'")}')">下载</button>
+               <button type="button" class="btn btn-red text-xs py-1 px-3" onclick="deleteOne(this, '${address.replace(/'/g, "\\'")}', '${name.replace(/'/g, "\\'")}')">删除</button>`;
           row.innerHTML = `
             <td><input type="checkbox" data-path="${address}" data-name="${name}" ${active ? 'disabled' : ''}></td>
             <td class="font-medium">${name}</td>

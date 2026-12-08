@@ -42,6 +42,7 @@ func newTestRouter(t *testing.T) *gin.Engine {
 	registerUploadRoutes(r.Group(""))
 	r.GET("/api/files", apiFilesHandler)
 	r.DELETE("/api/files", apiDeleteFilesHandler)
+	r.GET("/api/files/download", apiFileDownloadHandler)
 	r.GET("/api/status", apiStatusHandler)
 	r.GET("/api/pages", apiPagesHandler)
 	r.POST("/api/pull", apiPullHandler)

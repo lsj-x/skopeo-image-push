@@ -223,7 +223,8 @@ func Server(port string) {
 
 		// v3 全局文件列表（tasks / local_repo / downloads 拍平）
 		api.GET("/api/files", apiFilesHandler)
-		api.DELETE("/api/files", apiDeleteFilesHandler) // v3：删除/清空（活跃文件拦截）
+		api.DELETE("/api/files", apiDeleteFilesHandler)        // v3：删除/清空（活跃文件拦截）
+		api.GET("/api/files/download", apiFileDownloadHandler) // v3.1：文件下载（三轨存储区）
 
 		// --- 对标 skopeo 的 REST API（镜像管理） ---
 		api.GET("/api/tags", apiListTags)                            // skopeo list-tags

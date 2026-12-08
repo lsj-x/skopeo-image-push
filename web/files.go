@@ -1,6 +1,8 @@
 package web
 
 import (
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -184,4 +186,35 @@ func cachedFilesFlattened() []fileEntry {
 // GET /api/files -> 全局拍平文件列表（v3）
 func apiFilesHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, cachedFilesFlattened())
+}
+
+// apiFileDownloadHandler GET /api/files/download?path=<绝对路径>：流式下载三轨存储区文件。
+// 路径校验复用 isManagedPath 防越界读取；只读操作，不做活跃拦截。
+func apiFileDownloadHandler(c *gin.Context) {
+	p := strings.TrimSpace(c.Query("path"))
+	if p == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "缺少 path 参数"})
+		return
+	}
+	abs := activeKey(p)
+	if !isManagedPath(abs) {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "非法路径"})
+		return
+	}
+	f, err := os.Open(abs)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"ok": false, "error": "文件不存在或已被其他用户删除"})
+		return
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		c.JSON(http.StatusNotFound, gin.H{"ok": false, "error": "文件不存在或已被其他用户删除"})
+		return
+	}
+	c.Header("Content-Disposition", `attachment; filename="`+st.Name()+`"`)
+	c.Header("Content-Type", "application/octet-stream")
+	c.Header("Content-Length", fmt.Sprintf("%d", st.Size()))
+	c.Status(http.StatusOK)
+	_, _ = io.Copy(c.Writer, f)
 }
