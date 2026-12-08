@@ -2287,35 +2287,22 @@
       }
     }
 
-    async function downloadPullFile() {
+    function downloadPullFile() {
       if (!pullTaskId) return;
       const btn = document.querySelector('button[onclick*="downloadPullFile"]');
       const oldText = btn ? btn.textContent : '';
       if (btn) { btn.disabled = true; btn.textContent = '下载中…'; }
-      try {
-        const res = await axios.get('/api/pull/' + encodeURIComponent(pullTaskId) + '/file', { responseType: 'blob' });
-        const url = URL.createObjectURL(res.data);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = pullFileName || 'image.tar';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 5000);
-      } catch (err) {
-        const status = err.response && err.response.status;
-        if (!err.response) {
-          showAlert('下载失败：无法连接服务器，请确认服务已启动后重试');
-        } else if (status === 404) {
-          showAlert('该文件已被其他用户删除，列表已刷新');
-        } else if (status === 429) {
-          showAlert('下载并发已满，请稍后再试');
-        } else {
-          showAlert('下载失败（HTTP ' + status + '），请重试');
-        }
-      } finally {
-        if (btn) { btn.disabled = false; btn.textContent = oldText; }
-      }
+      // v3.1：直链下载——交给浏览器原生下载管理器（下载面板有真实进度，边下边写磁盘不占内存）
+      // 鉴权走 query 参数 token（后端 authMiddleware 支持），失败场景（404/429）由浏览器显示下载失败
+      const t = authToken();
+      const a = document.createElement('a');
+      a.href = BASE_PATH + '/api/pull/' + encodeURIComponent(pullTaskId) + '/file' + (t ? '?token=' + encodeURIComponent(t) : '');
+      a.download = pullFileName || 'image.tar';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      // 原生下载是异步的，稍后恢复按钮；进度看浏览器下载面板
+      setTimeout(() => { if (btn) { btn.disabled = false; btn.textContent = oldText; } }, 3000);
     }
 
     function getData() {
