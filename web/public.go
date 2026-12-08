@@ -96,6 +96,9 @@ func Server(port string) {
 		// 上传 v2（init/chunk/resume/complete/cancel）+ 镜像记录
 		registerUploadRoutes(api)
 
+		// v3 全局文件列表（tasks / local_repo / downloads 拍平）
+		api.GET("/api/files", apiFilesHandler)
+
 		// --- 对标 skopeo 的 REST API（镜像管理） ---
 		api.GET("/api/tags", apiListTags)    // skopeo list-tags
 		api.POST("/api/inspect", apiInspect) // skopeo inspect

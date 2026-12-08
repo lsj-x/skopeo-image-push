@@ -1,0 +1,141 @@
+package web
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+)
+
+// fileEntry 全局文件列表项（v3：覆盖网页上传 / 服务器本地 / 镜像下载三源）。
+type fileEntry struct {
+	DisplayName string `json:"displayName"`
+	FilePath    string `json:"filePath"`
+	Source      string `json:"source"` // web | local | download
+	Size        int64  `json:"size"`
+	ModifyTime  string `json:"modifyTime"`
+	Status      string `json:"status"` // ready | completing | failed | local | done
+}
+
+// listFilesFlattened 扫描三轨制存储，把所有文件拍平成全局列表。
+// 来源：tasks（网页上传）/ local_repo（服务器本地）/ downloads（镜像下载）。
+func listFilesFlattened() []fileEntry {
+	var out []fileEntry
+
+	// 网页上传区：tasks/<TaskID>/<文件名>
+	taskEntries, err := os.ReadDir(tasksRoot)
+	if err == nil {
+		for _, e := range taskEntries {
+			if !e.IsDir() {
+				continue
+			}
+			tid := e.Name()
+			sub, err := os.ReadDir(taskDir(tid))
+			if err != nil {
+				continue
+			}
+			for _, se := range sub {
+				if se.IsDir() || strings.HasPrefix(se.Name(), ".") {
+					continue
+				}
+				name := se.Name()
+				if strings.HasSuffix(name, ".json") || strings.HasSuffix(name, ".bitmap") || strings.HasSuffix(name, ".tmp") {
+					continue // 任务元文件，不是镜像文件
+				}
+				entry := fileEntry{
+					DisplayName: name,
+					FilePath:    taskFinalPath(tid, name),
+					Source:      "web",
+					Status:      uploadStatusUploading,
+				}
+				if rec, rerr := readImageRecord(name); rerr == nil {
+					entry.Size = rec.Size
+					entry.ModifyTime = rec.Mtime
+					entry.Status = rec.Status
+				} else if st, serr := readUploadState(tid, name); serr == nil {
+					entry.Size = st.Size
+					entry.ModifyTime = st.LastActivity
+					entry.Status = st.Status
+				} else {
+					info, ierr := se.Info()
+					if ierr == nil {
+						entry.Size = info.Size()
+					}
+					entry.ModifyTime = time.Now().UTC().Format(time.RFC3339)
+				}
+				out = append(out, entry)
+			}
+		}
+	}
+
+	// 服务器公共区：local_repo/<文件名>
+	localEntries, err := os.ReadDir(localRepoDir)
+	if err == nil {
+		for _, e := range localEntries {
+			if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+				continue
+			}
+			name := e.Name()
+			info, ierr := e.Info()
+			if ierr != nil {
+				continue
+			}
+			out = append(out, fileEntry{
+				DisplayName: name,
+				FilePath:    localRepoPath(name),
+				Source:      "local",
+				Size:        info.Size(),
+				ModifyTime: time.Now().UTC().Format(time.RFC3339),
+				Status:      "local",
+			})
+		}
+	}
+
+	// 镜像下载区：downloads/<TaskID>/<文件名>
+	downloadEntries, err := os.ReadDir(downloadDir)
+	if err == nil {
+		for _, e := range downloadEntries {
+			if !e.IsDir() {
+				continue
+			}
+			tid := e.Name()
+			sub, derr := os.ReadDir(filepath.Join(downloadDir, tid))
+			if derr != nil {
+				continue
+			}
+			for _, se := range sub {
+				if se.IsDir() || strings.HasPrefix(se.Name(), ".") {
+					continue
+				}
+				name := se.Name()
+				if strings.HasSuffix(name, ".json") || strings.HasSuffix(name, ".bitmap") || strings.HasSuffix(name, ".tmp") {
+					continue
+				}
+				info, ierr := se.Info()
+				if ierr != nil {
+					continue
+				}
+				out = append(out, fileEntry{
+					DisplayName: name,
+					FilePath:    downloadTaskPath(tid, name),
+					Source:      "download",
+					Size:        info.Size(),
+					ModifyTime: time.Now().UTC().Format(time.RFC3339),
+					Status:      "done",
+				})
+			}
+		}
+	}
+
+	sort.Slice(out, func(i, j int) bool { return out[i].ModifyTime > out[j].ModifyTime })
+	return out
+}
+
+// GET /api/files -> 全局拍平文件列表（v3）
+func apiFilesHandler(c *gin.Context) {
+	c.JSON(http.StatusOK, listFilesFlattened())
+}

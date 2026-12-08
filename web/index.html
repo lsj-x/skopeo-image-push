@@ -448,12 +448,16 @@
           </div>
         </div>
         <div class="text-sm text-gray-600 mb-3" id="uploadUsage">当前上传占用：计算中…</div>
+        <div class="mb-3">
+          <input type="text" id="fileSearch" class="input px-3 py-2 border rounded text-sm w-full max-w-md" placeholder="搜索镜像包文件名…" oninput="debounceSearch()" />
+        </div>
         <div class="card overflow-hidden">
           <table class="table" id="recordTable">
             <thead>
               <tr>
                 <th class="w-8"><input type="checkbox" id="selectAll" onclick="toggleSelectAll(this)" title="全选"></th>
                 <th>镜像包名字</th>
+                <th>来源</th>
                 <th>镜像文件目录</th>
                 <th>大小</th>
                 <th>状态</th>
@@ -1630,8 +1634,8 @@
       pageData.forEach(r => {
         if (r.status !== 'ready') return;
         const option = document.createElement('option');
-        option.value = r.address;
-        option.textContent = r.name;
+        option.value = r.filePath || r.address;
+        option.textContent = r.displayName || r.name;
         imageFileSelect.appendChild(option);
       });
 
@@ -1644,15 +1648,24 @@
         option.textContent = "没有可用的镜像包，请先上传";
         imageFileSelect.appendChild(option);
         const row = document.createElement('tr');
-        row.innerHTML = '<td colspan="7" class="p-6 text-center text-gray-500">没有可用的镜像记录</td>';
+        row.innerHTML = '<td colspan="8" class="p-6 text-center text-gray-500">没有可用的镜像记录</td>';
         tableBody.appendChild(row);
       } else {
-        slice.forEach(({ name, address, size, status, mtime }) => {
+        slice.forEach(r => {
+          const name = r.displayName || r.name;
+          const address = r.filePath || r.address;
+          const size = r.size || 0;
+          const status = r.status;
+          const mtime = r.modifyTime || r.mtime;
+          const source = r.source || 'web';
           const row = document.createElement('tr');
           const badge = status === 'ready' ? 'text-green-600' : (status === 'failed' ? 'text-red-600' : 'text-yellow-600');
+          const sourceTag = source === 'local' ? 'text-green-600' : (source === 'download' ? 'text-purple-600' : 'text-blue-600');
+          const sourceLabel = source === 'local' ? '[服务器本地]' : (source === 'download' ? '[镜像下载]' : '[网页上传]');
           row.innerHTML = `
             <td><input type="checkbox" data-name="${name}"></td>
             <td class="font-medium">${name}</td>
+            <td class="text-sm ${sourceTag}">${sourceLabel}</td>
             <td class="text-gray-500 font-mono text-xs">${address}</td>
             <td class="text-gray-600 text-sm">${fmtSize(size)}</td>
             <td class="text-sm ${badge}">${statusText(status)}</td>
@@ -1671,6 +1684,18 @@
       if (btnNext) btnNext.disabled = currentPage >= totalPages;
     }
 
+    // v3：文件管理搜索（前端防抖，实时过滤文件名）
+    let fileSearchTimer = null;
+    function debounceSearch() {
+      clearTimeout(fileSearchTimer);
+      fileSearchTimer = setTimeout(() => {
+        const kw = (document.getElementById('fileSearch')?.value || '').trim().toLowerCase();
+        const src = pageData || [];
+        pageData = kw ? src.filter(r => (r.displayName || r.name || '').toLowerCase().includes(kw)) : src;
+        renderPage();
+      }, 300);
+    }
+
     // 当前磁盘使用情况：统计上传目录内当前文件的总大小与数量
     function loadUploadUsage() {
       const el = document.getElementById('uploadUsage');
@@ -1686,7 +1711,7 @@
 
     function getData() {
       currentPage = 1;
-      axios.get('/images')
+      axios.get('/api/files')
         .then(response => {
           authed = true; updateAuthStatus();
           pageData = response.data || [];

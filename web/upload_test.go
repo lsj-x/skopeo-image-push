@@ -30,6 +30,7 @@ func newTestRouter(t *testing.T) *gin.Engine {
 	uploadDir = t.TempDir()
 	tasksRoot = filepath.Join(uploadDir, "tasks")
 	localRepoDir = filepath.Join(uploadDir, "local_repo")
+	downloadDir = filepath.Join(t.TempDir(), "downloads")
 	uploadChunkSize = testChunkSize
 	uploadGCHours = 24
 	_ = os.MkdirAll(tasksRoot, 0o755)
@@ -37,6 +38,7 @@ func newTestRouter(t *testing.T) *gin.Engine {
 
 	r := gin.New()
 	registerUploadRoutes(r.Group(""))
+	r.GET("/api/files", apiFilesHandler)
 	return r
 }
 
@@ -563,7 +565,74 @@ func TestImagesHandlers(t *testing.T) {
 	}
 }
 
-// 11. BASE_PATH 规整
+// 11. GET /api/files：全局拍平三源列表（tasks / local_repo / downloads）
+func TestApiFilesFlattened(t *testing.T) {
+	r := newTestRouter(t)
+	content := []byte("files list content")
+	name := "flat.tar"
+	mustInit(t, r, name, int64(len(content)))
+	mustChunk(t, r, name, 0, content)
+	if w := doComplete(t, r, name); w.Code != http.StatusOK {
+		t.Fatalf("complete 失败: %d", w.Code)
+	}
+	waitRecord(t, name, 5*time.Second)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/files", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /api/files 应 200，实际 %d", w.Code)
+	}
+	var files []fileEntry
+	if err := json.Unmarshal(w.Body.Bytes(), &files); err != nil {
+		t.Fatalf("解析 /api/files 失败: %v", err)
+	}
+	if len(files) != 1 {
+		t.Fatalf("应有 1 条文件记录，实际 %d: %+v", len(files), files)
+	}
+	if files[0].Source != "web" || files[0].DisplayName != name || files[0].Status != imageStatusReady {
+		t.Fatalf("文件记录字段错误: %+v", files[0])
+	}
+
+	// local_repo 源
+	if err := os.MkdirAll(localRepoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(localRepoPath("local-img.tar"), []byte("local"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// downloads 源
+	if err := os.MkdirAll(filepath.Join(downloadDir, "task-dl"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(downloadTaskPath("task-dl", "dl.tar"), []byte("dl"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/files", nil)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if err := json.Unmarshal(w.Body.Bytes(), &files); err != nil {
+		t.Fatalf("解析 /api/files 失败: %v", err)
+	}
+	if len(files) != 3 {
+		t.Fatalf("应有 3 条文件记录，实际 %d", len(files))
+	}
+	foundLocal, foundDl := false, false
+	for _, f := range files {
+		if f.Source == "local" && f.DisplayName == "local-img.tar" {
+			foundLocal = true
+		}
+		if f.Source == "download" && f.DisplayName == "dl.tar" {
+			foundDl = true
+		}
+	}
+	if !foundLocal || !foundDl {
+		t.Fatalf("local/download 源未正确识别: %+v", files)
+	}
+}
+
+// 12. BASE_PATH 规整
 func TestNormalizeBasePath(t *testing.T) {
 	cases := map[string]string{
 		"":           "",
