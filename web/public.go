@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,8 +34,12 @@ var (
 	adminToken = os.Getenv("ADMIN_TOKEN")
 	// keepUploads 为 true 时推送成功后不自动删除镜像包（默认自动删除，失败时保留以便重试）
 	keepUploads = os.Getenv("KEEP_UPLOADS") == "true"
-	// skopeoTimeout 单条 skopeo 命令的最长执行时间，防止 skopeo 卡死导致 handler 永久挂起
-	skopeoTimeout = envDuration("SKOPEO_TIMEOUT", 1*time.Hour)
+	// skopeoTimeout 单条 skopeo 命令的最长执行时间，防止 skopeo 卡死导致 handler 永久挂起（默认 60 分钟）
+	skopeoTimeout = envDuration("SKOPEO_TIMEOUT", 60*time.Minute)
+	// skopeoTmpDir skopeo 临时目录（v3：强制 --tmpdir，避免写入容器临时层）
+	skopeoTmpDir = envString("SKOPEO_TMPDIR", "/app/tmp")
+	// skopeoRetryTimes skopeo 网络重试次数（v3：--retry-times，默认 3）
+	skopeoRetryTimes = envInt("SKOPEO_RETRY_TIMES", 3)
 
 	// v3：四维并发限流配置（全部可通过环境变量覆盖）
 	maxUploadConcurrency   = envInt("MAX_UPLOAD_CONCURRENCY", 3)
@@ -67,6 +72,22 @@ type pushJob struct {
 	username    string
 	password    string
 	deleteAfter bool
+	parallel    int // v3：--image-parallel-copies 并发层数
+}
+
+// skopeoCopyArgs 构造统一的 skopeo copy 参数（v3 需求 8）：
+// 强制 --all（全架构）、--retry-times、--image-parallel-copies；
+// 临时目录可用时追加 --tmpdir，避免写入容器临时层。extra 为各调用方的 TLS/凭据参数。
+func skopeoCopyArgs(extra []string, parallel int, src, dst string) []string {
+	if parallel <= 0 {
+		parallel = 4
+	}
+	args := []string{"copy", "--all", "--retry-times", strconv.Itoa(skopeoRetryTimes), "--image-parallel-copies", strconv.Itoa(parallel)}
+	args = append(args, extra...)
+	if st, err := os.Stat(skopeoTmpDir); err == nil && st.IsDir() {
+		args = append(args, "--tmpdir", skopeoTmpDir)
+	}
+	return append(args, src, dst)
 }
 
 // pullJob 导出任务：拉取镜像到本地下载区（受 MAX_PULL_CONCURRENCY 限流）。
@@ -191,6 +212,7 @@ func Server(port string) {
 	startGCLoop()
 	go startPushWorkers()
 	go startPullWorkers()
+	_ = os.MkdirAll(skopeoTmpDir, 0o755) // v3：确保 --tmpdir 可用（失败则 skopeo 不带该参数）
 	r.Run(":" + port)
 }
 
@@ -791,10 +813,16 @@ func handleCommand(s *melody.Session, command string) error {
 		if len(parts) >= 10 {
 			deleteAfter = parts[9] == "true"
 		}
-		// v3：可选 TaskID 用于日志隔离（第 11 个参数）
+		// v3：可选 TaskID 用于日志隔离（第 11 个参数），并发层数（第 12 个参数）
 		taskID := ""
 		if len(parts) >= 11 {
 			taskID = parts[10]
+		}
+		parallel := 4
+		if len(parts) >= 12 {
+			if n, err := strconv.Atoi(parts[11]); err == nil && (n == 2 || n == 4 || n == 8 || n == 16) {
+				parallel = n
+			}
 		}
 
 		log.Infof("离线镜像包: %s\n", tarFile)
@@ -816,6 +844,7 @@ func handleCommand(s *melody.Session, command string) error {
 			username:    username,
 			password:    password,
 			deleteAfter: deleteAfter,
+			parallel:    parallel,
 		}
 		if taskID != "" {
 			return s.Write([]byte("推送中\n任务ID: " + taskID + "（终端已切到该任务日志）\n"))
@@ -849,7 +878,10 @@ func startPushWorkers() {
 func executePushJob(j pushJob) {
 	ctx, cancel := context.WithTimeout(context.Background(), skopeoTimeout)
 	defer cancel()
-	pushCmd := exec.CommandContext(ctx, "skopeo", "copy", "--dest-tls-verify="+j.tlsVerify, "--dest-creds", j.username+":"+j.password, "docker-archive:"+j.tarFile, j.dest)
+	// v3 需求 8：统一 skopeo copy 参数（--all / --retry-times / --image-parallel-copies / --tmpdir）
+	extra := []string{"--dest-tls-verify=" + j.tlsVerify, "--dest-creds", j.username + ":" + j.password}
+	copyArgs := skopeoCopyArgs(extra, j.parallel, "docker-archive:"+j.tarFile, j.dest)
+	pushCmd := exec.CommandContext(ctx, "skopeo", copyArgs...)
 	j.s.Set("currentTask", &pushTask{cmd: pushCmd, cancel: cancel})
 	defer j.s.Set("currentTask", nil)
 	j.s.Set("taskInProgress", true)
@@ -883,7 +915,12 @@ func executePushJob(j pushJob) {
 		cRed    = "\u001b[38;2;243;139;168m"
 	)
 	emit([]byte(cGreen + "[推送前] 执行命令:" + cReset + "\n"))
-	displayArgs := []string{"skopeo", "copy", "--dest-tls-verify=" + j.tlsVerify, "--dest-creds", j.username + ":****", "docker-archive:" + j.tarFile, j.dest}
+	displayArgs := append([]string{"skopeo"}, copyArgs...)
+	for i, a := range displayArgs {
+		if a == j.username+":"+j.password {
+			displayArgs[i] = j.username + ":****"
+		}
+	}
 	emit([]byte("  $ " + strings.Join(displayArgs, " ") + "\n"))
 	emit([]byte(cBlue + "[推送中] skopeo 正在复制镜像层..." + cReset + "\n"))
 	status := "done"

@@ -310,6 +310,15 @@
                   <input type="text" id="tag" class="input" placeholder="如 latest" value="latest">
                 </div>
                 <div class="field">
+                  <label>并发层数 (Image Parallel Copies)</label>
+                  <select id="parallelCopies" class="select">
+                    <option value="2">2</option>
+                    <option value="4" selected>4</option>
+                    <option value="8">8</option>
+                    <option value="16">16</option>
+                  </select>
+                </div>
+                <div class="field">
                   <label>离线镜像包</label>
                   <select id="imageFile" class="select">
                     <option value="">选择镜像包</option>
@@ -1517,7 +1526,8 @@
         }
       }
       const taskId = newTaskId();
-      commandInput.value = `image-push ${imageFile} ${repo} ${prefix} ${image} ${tag} ${username} ${password} ${skipSSLVerify} ${deleteAfterUpload} ${taskId}`;
+      const parallelCopies = document.getElementById('parallelCopies') ? document.getElementById('parallelCopies').value : '4';
+      commandInput.value = `image-push ${imageFile} ${repo} ${prefix} ${image} ${tag} ${username} ${password} ${skipSSLVerify} ${deleteAfterUpload} ${taskId} ${parallelCopies}`;
       addTaskTab(taskId, imageFile.split('/').pop());
       sendCommand();
       // 切到该任务标签页，日志点对点隔离展示
