@@ -868,6 +868,13 @@ func executePushJob(j pushJob) {
 	// v3：推送期间标记文件活跃，文件管理页禁止删除
 	markFileActive(j.tarFile, "pushing")
 	defer markFileIdle(j.tarFile)
+	// v3 乐观锁：执行前二次校验文件仍存在（可能已被其他用户删除）
+	if _, statErr := os.Stat(j.tarFile); statErr != nil {
+		emit([]byte("\n[失败] 该文件已被其他用户删除，任务结束\n"))
+		taskLogSetStatus(j.taskID, "failed")
+		atomic.AddInt32(&pushRunning, -1)
+		return
+	}
 	const (
 		cReset  = "\u001b[0m"
 		cGreen  = "\u001b[38;2;166;227;161m"

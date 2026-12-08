@@ -456,8 +456,8 @@
             <div class="page-desc">服务端已上传的离线镜像包。</div>
           </div>
           <div class="flex gap-2">
-            <button type="button" onclick="batchDelete()" class="btn btn-orange">批量删除</button>
-            <button type="button" onclick="deleteFile()" class="btn btn-red">清空文件</button>
+            <button type="button" onclick="batchDelete(this)" class="btn btn-orange">批量删除</button>
+            <button type="button" onclick="deleteFile(this)" class="btn btn-red">清空文件</button>
           </div>
         </div>
         <div class="text-sm text-gray-600 mb-3" id="uploadUsage">当前上传占用：计算中…</div>
@@ -1496,6 +1496,7 @@
       getData();
     }
     async function uploadImage() {
+      lockButton(document.getElementById('pushButton'), 2000);
       const repo = document.getElementById('repo').value;
       const prefix = document.getElementById('prefix').value;
       const image = document.getElementById('image').value;
@@ -1662,6 +1663,14 @@
       return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
     }
 
+    // v3：按钮防抖——点击后立即锁定，避免连点重复提交
+    function lockButton(el, ms) {
+      if (!el) return;
+      el.disabled = true;
+      if (el._lockTimer) clearTimeout(el._lockTimer);
+      el._lockTimer = setTimeout(() => { el.disabled = false; }, ms || 1500);
+    }
+
     function statusText(s) {
       return ({
         ready: '已完成', completing: '校验中', failed: '校验失败',
@@ -1675,7 +1684,8 @@
     const ACTIVE_STATUS = new Set(['uploading', 'downloading', 'pulling', 'pushing', 'completing']);
 
     // v3：清空全部空闲文件（后端跳过活跃文件）
-    async function deleteFile() {
+    async function deleteFile(btn) {
+      lockButton(btn || document.querySelector('button[onclick*="deleteFile"]'), 1500);
       if (!await showConfirm('确认清空所有空闲文件？正在上传/推送/导出的文件会自动跳过。')) return;
       axios.delete('/api/files?all=true').then(response => {
         const d = response.data || {};
@@ -1687,7 +1697,8 @@
     }
 
     // v3：删除单个文件（按 filePath 精确删除，活跃文件被后端拦截）
-    async function deleteOne(filePath, name) {
+    async function deleteOne(btn, filePath, name) {
+      lockButton(btn, 1500);
       if (!await showConfirm('确认删除「' + name + '」？此操作不可恢复。')) return;
       axios.delete('/api/files?path=' + encodeURIComponent(filePath)).then(() => {
         getData();
@@ -1705,7 +1716,8 @@
       });
     }
 
-    async function batchDelete() {
+    async function batchDelete(btn) {
+      lockButton(btn || document.querySelector('button[onclick*="batchDelete"]'), 1500);
       const checked = [...document.querySelectorAll('#recordTable tbody input[data-path]')];
       if (checked.length === 0) { showAlert('请先勾选要删除的文件'); return; }
       if (!await showConfirm('确认删除选中的 ' + checked.length + ' 个文件？此操作不可恢复。')) return;
@@ -1789,7 +1801,7 @@
           const active = ACTIVE_STATUS.has(status);
           const actionHtml = active
             ? `<span class="text-xs text-gray-400" title="正在使用中，暂不能删除">${statusText(status)}</span>`
-            : `<button type="button" class="btn btn-red text-xs py-1 px-3" onclick="deleteOne('${address.replace(/'/g, "\\'")}', '${name.replace(/'/g, "\\'")}')">删除</button>`;
+            : `<button type="button" class="btn btn-red text-xs py-1 px-3" onclick="deleteOne(this, '${address.replace(/'/g, "\\'")}', '${name.replace(/'/g, "\\'")}')">删除</button>`;
           row.innerHTML = `
             <td><input type="checkbox" data-path="${address}" data-name="${name}" ${active ? 'disabled' : ''}></td>
             <td class="font-medium">${name}</td>
