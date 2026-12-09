@@ -164,7 +164,9 @@
 
     /* 登录弹窗 */
     .login-overlay { position: fixed; inset: 0; background: rgba(15,23,42,.55); backdrop-filter: blur(2px); display: flex; align-items: center; justify-content: center; z-index: 1000; }
-    .login-box { background: #fff; border-radius: 14px; padding: 26px 24px; width: 380px; max-width: 90vw; box-shadow: 0 20px 60px rgba(0,0,0,.28); }
+    .login-box { position: relative; background: #fff; border-radius: 14px; padding: 26px 24px; width: 380px; max-width: 90vw; box-shadow: 0 20px 60px rgba(0,0,0,.28); }
+    .login-x { position: absolute; top: 10px; right: 12px; border: none; background: none; font-size: 22px; line-height: 1; color: #94a3b8; cursor: pointer; padding: 0 2px; }
+    .login-x:hover { color: #475569; }
     .login-title { font-size: 18px; font-weight: 700; color: #111827; margin-bottom: 6px; }
     .login-desc { font-size: 13px; color: #6b7280; line-height: 1.6; margin-bottom: 16px; }
     .login-error { display: none; margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: #fef2f2; color: #b91c1c; font-size: 12px; line-height: 1.5; }
@@ -625,6 +627,7 @@
   <!-- ======================= 登录弹窗 ======================= -->
   <div id="loginModal" class="login-overlay" style="display:none;">
     <div class="login-box">
+      <button type="button" class="login-x" onclick="closeLoginModal()" title="关闭" aria-label="关闭">×</button>
       <div class="login-title">访问令牌</div>
       <div class="login-desc">服务端启用了访问令牌（ADMIN_TOKEN）。请输入令牌以连接；若服务端未启用令牌，可留空直接连接。</div>
       <input type="password" id="loginTokenInput" class="input" placeholder="输入访问令牌" onkeydown="if(event.key==='Enter')submitLogin()" />
