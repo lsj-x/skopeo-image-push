@@ -402,7 +402,7 @@
                 <div class="field">
                   <label>密码</label>
                   <div class="flex gap-2 items-center">
-                    <input type="password" id="password" class="input flex-1" placeholder="密码" value="Harbor12345">
+                    <input type="password" id="password" class="input flex-1" placeholder="密码" autocomplete="new-password">
                     <button type="button" id="testAuthBtn" class="btn btn-ghost" onclick="testAuth()">测试登录</button>
                   </div>
                 </div>
@@ -723,7 +723,9 @@
 
     // 页面加载时自动填充表单 + 鉴权探测
     window.onload = function() {
-      const map = { repo: 'repo', prefix: 'prefix', username: 'username', password: 'password', imageFile: 'imageFile' };
+      // 安全：password 不再持久化，并清除历史版本残留在 localStorage 的明文密码
+      localStorage.removeItem('password');
+      const map = { repo: 'repo', prefix: 'prefix', username: 'username', imageFile: 'imageFile' };
       Object.keys(map).forEach(k => {
         const v = localStorage.getItem(k);
         if (v && document.getElementById(map[k])) document.getElementById(map[k]).value = v;
@@ -904,8 +906,10 @@
     }
 
     // 保存设置到 localStorage
+    // 安全：仓库密码不持久化（避免被同源 XSS 读取）；只在页面内存中保留，
+    // 刷新后需重新输入。旧版本已落盘的 password 在页面加载时清除。
     function saveSettings() {
-      ['repo','prefix','username','password','imageFile'].forEach(id => {
+      ['repo','prefix','username','imageFile'].forEach(id => {
         localStorage.setItem(id, document.getElementById(id).value);
       });
       // skipSSLVerify / deleteAfterUpload checkbox 存布尔值字符串
@@ -1996,18 +2000,6 @@
     // v3：活跃状态集合——这些状态下禁止删除
     const ACTIVE_STATUS = new Set(['uploading', 'downloading', 'pulling', 'pushing', 'completing']);
 
-    // v3.1：文件管理下载（直链，浏览器原生下载，下载面板有进度）
-    function downloadFile(btn, path, name) {
-      lockButton(btn, 1500);
-      const t = authToken();
-      const a = document.createElement('a');
-      a.href = BASE_PATH + '/api/files/download?path=' + encodeURIComponent(path) + (t ? '&token=' + encodeURIComponent(t) : '');
-      a.download = name;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-    }
-
     // v3：清空全部空闲文件（后端跳过活跃文件）
     async function deleteFile(btn) {
       lockButton(btn || document.querySelector('button[onclick*="deleteFile"]'), 1500);
@@ -2103,6 +2095,14 @@
       if (currentPage < totalPages) { currentPage++; renderPage(); }
     }
 
+    // 安全：HTML 转义（& < > " '）。所有拼进 innerHTML 的用户可控值必须经过此函数，
+    // 否则恶意文件名（如 <img src=x onerror=...>.tar）会形成存储型 XSS。
+    function escapeHtml(v) {
+      return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[c]));
+    }
+
     function renderPage() {
       const tableBody = document.querySelector('#recordTable tbody');
       const total = pageData.length;
@@ -2149,19 +2149,27 @@
           const sourceTag = source === 'local' ? 'text-green-600' : (source === 'download' ? 'text-purple-600' : 'text-blue-600');
           const sourceLabel = source === 'local' ? '[服务器本地]' : (source === 'download' ? '[镜像下载]' : '[网页上传]');
           const active = ACTIVE_STATUS.has(status);
+          // 安全：所有来自文件名的动态值一律 HTML 转义；按钮事件用 addEventListener 绑定，
+          // 不再把文件名拼进 onclick（杜绝存储型 XSS 与 JS 字符串注入）。
           const actionHtml = active
-            ? `<span class="text-xs text-gray-400" title="正在使用中，暂不能删除">${statusText(status)}</span>`
-            : `<button type="button" class="btn btn-ghost text-xs py-1 px-3" onclick="downloadFile(this, '${address.replace(/'/g, "\\'")}', '${name.replace(/'/g, "\\'")}')">下载</button>
-               <button type="button" class="btn btn-red text-xs py-1 px-3" onclick="deleteOne(this, '${address.replace(/'/g, "\\'")}', '${name.replace(/'/g, "\\'")}')">删除</button>`;
+            ? `<span class="text-xs text-gray-400" title="正在使用中，暂不能删除">${escapeHtml(statusText(status))}</span>`
+            : `<button type="button" class="btn btn-ghost text-xs py-1 px-3" data-act="download">下载</button>
+               <button type="button" class="btn btn-red text-xs py-1 px-3" data-act="delete">删除</button>`;
           row.innerHTML = `
-            <td><input type="checkbox" data-path="${address}" data-name="${name}" ${active ? 'disabled' : ''}></td>
-            <td class="font-medium">${name}</td>
-            <td class="text-sm ${sourceTag}">${sourceLabel}</td>
-            <td class="text-gray-500 font-mono text-xs">${address}</td>
+            <td><input type="checkbox" data-path="${escapeHtml(address)}" data-name="${escapeHtml(name)}" ${active ? 'disabled' : ''}></td>
+            <td class="font-medium">${escapeHtml(name)}</td>
+            <td class="text-sm ${sourceTag}">${escapeHtml(sourceLabel)}</td>
+            <td class="text-gray-500 font-mono text-xs">${escapeHtml(address)}</td>
             <td class="text-gray-600 text-sm">${fmtSize(size)}</td>
-            <td class="text-sm ${badge}">${statusText(status)}</td>
+            <td class="text-sm ${badge}">${escapeHtml(statusText(status))}</td>
             <td class="text-gray-500 text-sm">${fmtTime(mtime)}</td>
             <td class="text-center">${actionHtml}</td>`;
+          if (!active) {
+            const dlBtn = row.querySelector('button[data-act="download"]');
+            const delBtn = row.querySelector('button[data-act="delete"]');
+            if (dlBtn) dlBtn.addEventListener('click', () => downloadFile(dlBtn, address, name));
+            if (delBtn) delBtn.addEventListener('click', () => deleteOne(delBtn, address, name));
+          }
           tableBody.appendChild(row);
         });
       }
@@ -2506,7 +2514,7 @@
     function showFileListError(msg) {
       const tableBody = document.querySelector('#recordTable tbody');
       if (!tableBody) return;
-      tableBody.innerHTML = '<tr><td colspan="8" class="p-6 text-center text-red-600">' + msg + '</td></tr>';
+      tableBody.innerHTML = '<tr><td colspan="8" class="p-6 text-center text-red-600">' + escapeHtml(msg) + '</td></tr>';
     }
 
     // 拖拽上传

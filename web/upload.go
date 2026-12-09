@@ -768,14 +768,21 @@ func removeTaskFiles(taskID string, name string) {
 	_ = os.Remove(taskBitmapPath(taskID, name))
 }
 
-// sanitizeUploadFilename 去掉路径成分并拒绝 .. / 空文件名。
+// sanitizeUploadFilename 去掉路径成分并拒绝 .. / 空文件名 / HTML 特殊字符与控制字符。
 func sanitizeUploadFilename(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return "", fmt.Errorf("empty filename")
 	}
 	clean := filepath.Base(filepath.Clean(name))
-	if clean == "." || clean == ".." || clean == "" || strings.ContainsAny(clean, `/\`) {
+	if clean == "." || clean == ".." || clean == "" {
+		return "", fmt.Errorf("invalid filename")
+	}
+	// 安全：拒绝 HTML 特殊字符与控制字符（前端已做 HTML 转义，这里做纵深防御；
+	// 同时避免文件名进入 Content-Disposition 响应头时造成异常）。
+	if strings.ContainsAny(clean, `/\<>"`) || strings.IndexFunc(clean, func(r rune) bool {
+		return r < 0x20 || r == 0x7f
+	}) >= 0 {
 		return "", fmt.Errorf("invalid filename")
 	}
 	return clean, nil

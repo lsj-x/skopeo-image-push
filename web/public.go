@@ -206,8 +206,52 @@ var upgrader = websocket.Upgrader{
 	},
 }
 
+// redactLogPath 脱敏访问日志 URL 中的敏感查询参数（token/pass/password），
+// 避免 ADMIN_TOKEN 与仓库密码明文落盘。
+func redactLogPath(path string) string {
+	i := strings.IndexByte(path, '?')
+	if i < 0 {
+		return path
+	}
+	q := path[i+1:]
+	parts := strings.Split(q, "&")
+	for j, p := range parts {
+		key := p
+		if k := strings.IndexByte(p, '='); k >= 0 {
+			key = p[:k]
+		}
+		switch key {
+		case "token", "pass", "password":
+			parts[j] = key + "=***"
+		}
+	}
+	return path[:i] + "?" + strings.Join(parts, "&")
+}
+
 func Server(port string) {
-	r := gin.Default()
+	r := gin.New()
+	r.Use(gin.Recovery())
+	// 与 gin.Default 的日志格式一致，但脱敏 URL 里的 token 查询参数
+	r.Use(gin.LoggerWithFormatter(func(param gin.LogFormatterParams) string {
+		var statusColor, methodColor, resetColor string
+		if param.IsOutputColor() {
+			statusColor = param.StatusCodeColor()
+			methodColor = param.MethodColor()
+			resetColor = param.ResetColor()
+		}
+		if param.Latency > time.Minute {
+			param.Latency = param.Latency.Truncate(time.Second)
+		}
+		return fmt.Sprintf("[GIN] %v |%s %3d %s| %13v | %15s |%s %-7s %s %#v\n%s",
+			param.TimeStamp.Format("2006/01/02 - 15:04:05"),
+			statusColor, param.StatusCode, resetColor,
+			param.Latency,
+			param.ClientIP,
+			methodColor, param.Method, resetColor,
+			redactLogPath(param.Path),
+			param.ErrorMessage,
+		)
+	}))
 	log.SetLogLevel(log.Level(log.LevelInfo))
 	// 静态文件目录（BASE_PATH 支持反代前缀，如 /skopeo）
 	r.GET(serverBasePath+"/", func(c *gin.Context) {
@@ -383,6 +427,44 @@ func apiStatusHandler(c *gin.Context) {
 	})
 }
 
+// redactCreds 把 "user:password" 形式的凭据脱敏为 "user:***"。
+func redactCreds(creds string) string {
+	if i := strings.IndexByte(creds, ':'); i >= 0 {
+		return creds[:i+1] + "***"
+	}
+	return "***"
+}
+
+// redactArgs 返回参数副本，仅把 --creds 后的值脱敏（不修改原切片）。
+func redactArgs(args []string) []string {
+	out := make([]string, len(args))
+	copy(out, args)
+	for i := 0; i+1 < len(out); i++ {
+		if out[i] == "--creds" {
+			out[i+1] = redactCreds(out[i+1])
+		}
+	}
+	return out
+}
+
+// redactStderr 把错误输出中出现的明文密码替换为 ***（skopeo 可能回显凭据）。
+func redactStderr(stderr string, args []string) string {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] != "--creds" {
+			continue
+		}
+		creds := args[i+1]
+		j := strings.IndexByte(creds, ':')
+		if j < 0 || j+1 >= len(creds) {
+			continue
+		}
+		if pass := creds[j+1:]; pass != "" {
+			stderr = strings.ReplaceAll(stderr, pass, "***")
+		}
+	}
+	return stderr
+}
+
 // ======================= 对标 skopeo 的 REST API =======================
 // 统一的 skopeo 执行帮助：返回 stdout 字符串（含 stderr 合并到 error）
 // 带超时保护（SKOPEO_TIMEOUT，默认 1h），防止 skopeo 卡死导致 HTTP handler 永久挂起
@@ -394,10 +476,12 @@ func runSkopeo(args []string) (string, error) {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		// 安全：错误信息会直接回传给前端/日志，必须对 --creds 密码脱敏
+		safeArgs := strings.Join(redactArgs(args), " ")
 		if ctx.Err() == context.DeadlineExceeded {
-			return "", fmt.Errorf("skopeo %s 执行超时（超过 %s，可用 SKOPEO_TIMEOUT 调整）", strings.Join(args, " "), skopeoTimeout)
+			return "", fmt.Errorf("skopeo %s 执行超时（超过 %s，可用 SKOPEO_TIMEOUT 调整）", safeArgs, skopeoTimeout)
 		}
-		return "", fmt.Errorf("skopeo %s failed: %s", strings.Join(args, " "), strings.TrimSpace(stderr.String()))
+		return "", fmt.Errorf("skopeo %s failed: %s", safeArgs, strings.TrimSpace(redactStderr(stderr.String(), args)))
 	}
 	return stdout.String(), nil
 }
