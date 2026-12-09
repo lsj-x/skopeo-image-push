@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/gin-gonic/gin"
 	"github.com/silenceper/log"
@@ -20,7 +21,12 @@ type pullRequest struct {
 	Password     string `json:"password"`     // 源仓库密码（可选）
 	SaveFileName string `json:"saveFileName"` // 导出文件名（可选，默认取镜像名）
 	Parallel     int    `json:"parallel"`     // 并发层数（2/4/8/16，默认4）
+	SkipTLS      bool   `json:"skipTLS"`      // 跳过源仓库 TLS 校验（默认 false，即校验证书）
+	DeleteAfter  bool   `json:"deleteAfter"`  // 浏览器下载完成后删除服务器上的导出 tar
 }
+
+// pullDeleteAfter 记录需要在浏览器下载完成后删除服务器 tar 的导出任务（taskID -> true）。
+var pullDeleteAfter sync.Map
 
 // defaultSaveName 从镜像地址推导导出文件名：镜像名 + tag（如 nginx:v1 → nginx_v1）。
 // 会先剥离 scheme、registry 端口与 digest，避免把冒号/斜杠带进文件名。
@@ -107,6 +113,7 @@ func apiPullHandler(c *gin.Context) {
 		username: req.Username,
 		password: req.Password,
 		parallel: parallel,
+		skipTLS:  req.SkipTLS,
 	}
 	// 队列满时立即返回 429，避免请求一直挂起、前端误以为没反应
 	select {
@@ -115,6 +122,9 @@ func apiPullHandler(c *gin.Context) {
 		_ = os.RemoveAll(filepath.Dir(saveTo))
 		c.JSON(http.StatusTooManyRequests, gin.H{"ok": false, "error": "导出队列已满（最多排队 64 个），请稍后重试"})
 		return
+	}
+	if req.DeleteAfter {
+		pullDeleteAfter.Store(taskID, true)
 	}
 	log.Infof("导出任务入队: task=%s src=%s -> %s", taskID, src, saveTo)
 	c.JSON(http.StatusOK, gin.H{"ok": true, "taskId": taskID, "saveFileName": name, "status": "pulling"})
@@ -182,6 +192,16 @@ func apiPullFileHandler(c *gin.Context) {
 	c.Status(http.StatusOK)
 	if _, err := io.Copy(c.Writer, f); err != nil {
 		log.Warnf("下载文件中断: %s: %v", p, err)
+		return
+	}
+	// 按需在浏览器下载完成后删除服务器上的导出 tar，避免下载区长期堆积
+	if v, ok := pullDeleteAfter.LoadAndDelete(taskID); ok && v.(bool) {
+		if rmErr := os.Remove(p); rmErr != nil {
+			log.Warnf("下载完成后删除导出文件失败: %s: %v", p, rmErr)
+		} else {
+			invalidateFilesCache()
+			_ = os.Remove(filepath.Dir(p)) // 任务目录为空时顺手清理
+		}
 	}
 }
 

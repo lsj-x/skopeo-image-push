@@ -84,13 +84,17 @@ var (
 	skopeoHelpText string
 )
 
-// skopeoSupports 判断当前 skopeo 是否支持某参数（老版本缺少 --image-parallel-copies / --tmpdir）。
+// skopeoSupports 判断当前 skopeo 是否支持某参数。
+// 注意：--tmpdir 是全局参数，只出现在 `skopeo --help`；--all/--retry-times/
+// --image-parallel-copies 是 copy 子命令参数，出现在 `skopeo copy --help`。
+// 因此合并两处帮助文本一起判断，避免全局参数被误判为"不支持"。
 func skopeoSupports(flag string) bool {
 	skopeoHelpOnce.Do(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		out, _ := exec.CommandContext(ctx, "skopeo", "copy", "--help").CombinedOutput()
-		skopeoHelpText = string(out)
+		copyHelp, _ := exec.CommandContext(ctx, "skopeo", "copy", "--help").CombinedOutput()
+		rootHelp, _ := exec.CommandContext(ctx, "skopeo", "--help").CombinedOutput()
+		skopeoHelpText = string(copyHelp) + "\n" + string(rootHelp)
 	})
 	return strings.Contains(skopeoHelpText, flag)
 }
@@ -128,6 +132,7 @@ type pullJob struct {
 	username string
 	password string
 	parallel int
+	skipTLS  bool
 }
 
 func envDuration(key string, def time.Duration) time.Duration {
@@ -881,6 +886,41 @@ type pushTask struct {
 	cancel context.CancelFunc
 }
 
+// parseTaskIDAndParallel 从命令尾部解析 TaskID 与并发层数。
+// 新格式把 <taskID> <parallel> 固定放在末尾，二者都非空；从末尾读取可避免前面
+// 某个字段为空（被 strings.Fields 折叠）导致 taskID 错位、日志写进别的任务。
+// 旧格式（无 taskID/parallel）尾部是 true/false，不会误判。
+func parseTaskIDAndParallel(parts []string) (string, int) {
+	const defaultParallel = 4
+	n := len(parts)
+	if n < 2 {
+		return "", defaultParallel
+	}
+	p, err := strconv.Atoi(parts[n-1])
+	if err != nil || (p != 2 && p != 4 && p != 8 && p != 16) {
+		return "", defaultParallel
+	}
+	id := parts[n-2]
+	if !isTaskIDLike(id) {
+		return "", defaultParallel
+	}
+	return id, p
+}
+
+// isTaskIDLike 判断字符串是否像前端生成的任务 ID（字母数字，长度 8-64）。
+func isTaskIDLike(id string) bool {
+	if len(id) < 8 || len(id) > 64 {
+		return false
+	}
+	for _, r := range id {
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func handleCommand(s *melody.Session, command string) error {
 	mu.Lock()
 	defer mu.Unlock()
@@ -942,6 +982,9 @@ func handleCommand(s *melody.Session, command string) error {
 		if len(parts) < 9 {
 			return s.Write([]byte("请参考：image-push 镜像包 仓库地址 前缀 镜像名 tag 账号 密码 skipSSL [deleteAfter]\n"))
 		}
+		// v3 修复：<taskID> <parallel> 固定在命令尾部，从末尾解析可避免前面某个字段为空
+		// 被 strings.Fields 折叠后导致 taskID 错位、日志写进别的任务（页面一直“暂无日志”）。
+		taskID, parallel := parseTaskIDAndParallel(parts)
 		tarFile := parts[1]
 		// v3 闸门：网页上传区要求已完成校验（status=ready），防止半成品推出；
 		// 服务器公共区 / 镜像下载区的文件没有校验记录，只要文件真实存在即允许推送。
@@ -964,7 +1007,14 @@ func handleCommand(s *melody.Session, command string) error {
 			if rec != nil {
 				status = rec.Status
 			}
-			return s.Write([]byte("[失败] 镜像包未完成校验（不存在或 status=" + status + "），拒绝推送\n"))
+			msg := "[失败] 镜像包未完成校验（不存在或 status=" + status + "），拒绝推送\n"
+			// v3：前端已切到任务标签页，失败原因也要写进该任务日志，避免只回给已关闭的连接
+			if taskID != "" {
+				taskLogAppend(taskID, msg)
+				taskLogSetStatus(taskID, "failed")
+				return nil
+			}
+			return s.Write([]byte(msg))
 		}
 		registry := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(parts[2], "https://"), "http://"), "/")
 		prefix := parts[3]
@@ -977,17 +1027,6 @@ func handleCommand(s *melody.Session, command string) error {
 		deleteAfter := true
 		if len(parts) >= 10 {
 			deleteAfter = parts[9] == "true"
-		}
-		// v3：可选 TaskID 用于日志隔离（第 11 个参数），并发层数（第 12 个参数）
-		taskID := ""
-		if len(parts) >= 11 {
-			taskID = parts[10]
-		}
-		parallel := 4
-		if len(parts) >= 12 {
-			if n, err := strconv.Atoi(parts[11]); err == nil && (n == 2 || n == 4 || n == 8 || n == 16) {
-				parallel = n
-			}
 		}
 
 		log.Infof("离线镜像包: %s\n", tarFile)
@@ -1018,6 +1057,7 @@ func handleCommand(s *melody.Session, command string) error {
 			if taskID != "" {
 				taskLogSetStatus(taskID, "failed")
 				taskLogAppend(taskID, "\n[失败] 推送队列已满（最多排队 64 个），请稍后重试\n")
+				return nil
 			}
 			return s.Write([]byte("[失败] 推送队列已满（最多排队 64 个），请稍后重试\n"))
 		}
@@ -1165,7 +1205,11 @@ func executePullJob(j pullJob) {
 	markFileActive(j.saveTo, "pulling")
 	defer markFileIdle(j.saveTo)
 
-	extra := []string{"--src-tls-verify=false", "--dest-tls-verify=false"}
+	srcTLSVerify := "true"
+	if j.skipTLS {
+		srcTLSVerify = "false"
+	}
+	extra := []string{"--src-tls-verify=" + srcTLSVerify, "--dest-tls-verify=false"}
 	if j.username != "" || j.password != "" {
 		extra = append(extra, "--src-creds", j.username+":"+j.password)
 	}

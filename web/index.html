@@ -292,6 +292,18 @@
                     <option value="16">16</option>
                   </select>
                 </div>
+                <div class="field">
+                  <div class="flex items-center gap-6">
+                    <label class="flex items-center gap-2" style="cursor:pointer; font-size:12px;">
+                      <input type="checkbox" id="pullSkipTLS" class="w-4 h-4 accent-indigo-600" />
+                      <span>跳过 TLS 验证</span>
+                    </label>
+                    <label class="flex items-center gap-2" style="cursor:pointer; font-size:12px;">
+                      <input type="checkbox" id="pullDeleteAfter" class="w-4 h-4 accent-indigo-600" />
+                      <span>下载完成后删除服务器导出文件</span>
+                    </label>
+                  </div>
+                </div>
               </div>
               <div class="flex gap-3 mt-3">
                 <button type="button" id="pullStartBtn" onclick="startPull()" class="btn btn-primary flex-1">开始导出</button>
@@ -1817,6 +1829,13 @@
       const skipSSLVerify = document.getElementById('skipSSLVerify').checked ? 'true' : 'false';
       const deleteAfterUpload = document.getElementById('deleteAfterUpload').checked ? 'true' : 'false';
       if (!imageFile) { showAlert("请选择一个离线镜像包"); return; }
+      // v3 修复：命令用空格分隔，空字段会被后端 strings.Fields 折叠，导致按位置解析时
+      // taskID 错位、日志写进别的任务（表现为任务页一直“暂无日志”）。这里先拦下并明确提示。
+      const missingField = [
+        ['仓库地址', repo], ['前缀', prefix], ['镜像名', image],
+        ['tag', tag], ['账号', username], ['密码', password]
+      ].find(([, v]) => !String(v).trim());
+      if (missingField) { showAlert('请填写「' + missingField[0] + '」后再点击上传镜像包'); return; }
       // v3 防呆：服务器本地/镜像下载来源的文件若勾选推送后删除，需二次确认
       if (deleteAfterUpload === 'true') {
         const sel = (allFiles || []).find(r => (r.filePath || r.address) === imageFile);
@@ -2247,7 +2266,9 @@
         username: document.getElementById('pullUser').value.trim(),
         password: document.getElementById('pullPass').value,
         saveFileName: document.getElementById('pullSaveName').value.trim(),
-        parallel: parseInt(document.getElementById('pullParallel').value, 10) || 4
+        parallel: parseInt(document.getElementById('pullParallel').value, 10) || 4,
+        skipTLS: document.getElementById('pullSkipTLS').checked,
+        deleteAfter: document.getElementById('pullDeleteAfter').checked
       };
       try {
         const res = await axios.post('/api/pull', payload);
