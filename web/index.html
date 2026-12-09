@@ -120,11 +120,14 @@
     .dropzone .dz-text { color: #6b7280; font-size: 14px; }
 
     /* 终端 */
-    #terminal { border-radius: 10px; overflow: hidden; height: 480px;
+    #terminal, #pullTerminal { border-radius: 10px; overflow: hidden;
       background: #1e1e2e; box-shadow: 0 4px 24px rgba(30,30,46,.35), inset 0 0 0 1px rgba(205,214,244,.08); }
+    #terminal { height: 480px; }
+    #pullTerminal { height: 360px; }
     /* 覆盖 xterm.css 的纯黑底，让 Terminal theme 背景生效 */
-    #terminal .xterm, #terminal .xterm-rows, #terminal .xterm-viewport { background: transparent !important; }
-    #terminal .xterm-rows > div { line-height: 1.4; }
+    #terminal .xterm, #terminal .xterm-rows, #terminal .xterm-viewport,
+    #pullTerminal .xterm, #pullTerminal .xterm-rows, #pullTerminal .xterm-viewport { background: transparent !important; }
+    #terminal .xterm-rows > div, #pullTerminal .xterm-rows > div { line-height: 1.4; }
     .term-cmd { display: flex; gap: 10px; margin-top: 12px; }
 
     /* 表格 */
@@ -307,7 +310,7 @@
               </div>
               <div class="flex gap-3 mt-3">
                 <button type="button" id="pullStartBtn" onclick="startPull()" class="btn btn-primary flex-1">开始导出</button>
-                <button type="button" onclick="cancelPull()" class="btn btn-danger">取消</button>
+                <button type="button" onclick="cancelActivePullTask()" class="btn btn-danger">取消</button>
               </div>
             </div>
           </div>
@@ -316,11 +319,19 @@
           <div class="lg:col-span-4">
             <div class="card card-pad" style="height:100%">
               <div class="card-title flex items-center justify-between" style="align-items:center;">
-                <span>导出日志</span>
-                <span id="pullStatus" class="text-xs text-gray-500">未开始</span>
+                <div class="flex items-center gap-2">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#4f46e5" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+                  导出日志
+                </div>
+                <div class="flex gap-2">
+                  <button type="button" onclick="cancelActivePullTask()" class="btn btn-danger" style="font-size:11px; padding:3px 8px;" title="取消当前导出任务">取消任务</button>
+                  <button type="button" onclick="downloadPullTermLog()" class="btn btn-ghost" style="font-size:11px; padding:3px 8px;" title="下载终端日志为文件">下载日志</button>
+                  <button type="button" onclick="clearPullTerm()" class="btn btn-danger" style="font-size:11px; padding:3px 8px;" title="清空终端显示">清空日志</button>
+                </div>
               </div>
-              <div class="text-xs text-gray-500 mb-2">TaskID：<span id="pullTaskId">-</span></div>
-              <pre id="pullLog" class="font-mono bg-gray-900 text-gray-100 p-3 rounded overflow-auto whitespace-pre-wrap" style="height:320px; font-size:12px;"></pre>
+              <div id="pullTaskTabs" class="flex flex-wrap gap-2 mb-2" style="display:none;"></div>
+              <div id="pullTerminal"></div>
+              <div class="text-xs text-gray-500 mt-2">状态：<span id="pullStatus">未开始</span> · TaskID：<span id="pullTaskId">-</span></div>
               <div id="pullDownloadWrap" class="mt-3" style="display:none;">
                 <button type="button" class="btn btn-primary" onclick="downloadPullFile()">⬇️ 下载文件到本地</button>
                 <button type="button" id="pullDownloadCancelBtn" class="btn btn-danger" onclick="cancelPullDownload()" style="display:none;">取消下载</button>
@@ -705,6 +716,7 @@
       document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
       if (el) el.classList.add('active');
       if (page === 'upload' && typeof resizeTerminal === 'function') setTimeout(resizeTerminal, 50);
+      if (page === 'pull' && typeof resizePullTerminal === 'function') setTimeout(resizePullTerminal, 50);
     }
 
     // v3.1：VISIBLE_PAGES 环境变量控制左侧功能显示（白名单，未设置=全部显示）
@@ -1062,6 +1074,64 @@
     renderFAQs();
     term.open(document.querySelector('#terminal'));
 
+    // 镜像下载页独立终端：与上传页推送日志一致的标签页体验
+    const pullTerm = new Terminal({
+      theme: {
+        background: '#1e1e2e',
+        foreground: '#cdd6f4',
+        cursor: '#f5e0dc',
+        cursorAccent: '#1e1e2e',
+        selectionBackground: '#585b7a66',
+        black: '#45475a',
+        red: '#f38ba8',
+        green: '#a6e3a1',
+        yellow: '#f9e2af',
+        blue: '#89b4fa',
+        magenta: '#cba6f7',
+        cyan: '#94e2d5',
+        white: '#cdd6f4',
+        brightBlack: '#585b70',
+        brightRed: '#f38ba8',
+        brightGreen: '#a6e3a1',
+        brightYellow: '#f9e2af',
+        brightBlue: '#89b4fa',
+        brightMagenta: '#cba6f7',
+        brightCyan: '#94e2d5',
+        brightWhite: '#ecebf4'
+      },
+      fontFamily: "'JetBrains Mono', 'Cascadia Code', 'Fira Code', Menlo, Consolas, monospace",
+      fontSize: 13,
+      lineHeight: 1.4,
+      cursorBlink: true
+    });
+    window.pullTerm = pullTerm;
+    pullTerm.open(document.querySelector('#pullTerminal'));
+    let pullTermFitted = false;
+    pullTerm.onRender(() => {
+      if (pullTermFitted) return;
+      pullTermFitted = true;
+      resizePullTerminal();
+    });
+
+    // 下载页终端自适应容器尺寸（页面隐藏时尺寸为 0，切页后再 fit）
+    function resizePullTerminal() {
+      const el = document.getElementById('pullTerminal');
+      if (!el || !pullTerm) return;
+      const cs = getComputedStyle(el);
+      let width = parseFloat(cs.width);
+      let height = parseFloat(cs.height);
+      if (!width || isNaN(width)) width = el.getBoundingClientRect().width;
+      if (!height || isNaN(height)) height = el.getBoundingClientRect().height;
+      if (!width || !height) return;
+      const rowsEl = el.querySelector('.xterm-rows');
+      let rowH = (rowsEl && rowsEl.children[0]) ? parseFloat(getComputedStyle(rowsEl.children[0]).lineHeight) : NaN;
+      if (!rowH || isNaN(rowH)) rowH = Math.ceil(13 * 1.4);
+      const charW = Math.ceil(13 * 0.60);
+      const cols = Math.max(20, Math.floor(width / charW));
+      const rows = Math.max(10, Math.floor(height / rowH));
+      pullTerm.resize(cols, rows);
+    }
+
     // 首帧渲染后再 fit 一次：onload 时行可能还没渲染出来，行高只能估算（偏小→rows 偏多→底部被裁）；
     // 等真正渲染出行后实测行高再 resize，保证最后一行落在可视区内
     let hasFitted = false;
@@ -1121,6 +1191,7 @@
     }
 
     window.addEventListener('resize', resizeTerminal);
+    window.addEventListener('resize', () => { if (typeof resizePullTerminal === 'function') resizePullTerminal(); });
 
     const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsBase = `${wsProto}//${window.location.host}${BASE_PATH}/webterminal`;
@@ -1274,15 +1345,52 @@
       bar.style.display = 'flex';
       bar.innerHTML = '';
       const mk = (id, label) => {
+        if (id === null) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'btn text-xs py-1 px-2 ' + (activeTaskId === null ? 'btn-primary' : 'btn-ghost');
+          btn.textContent = label;
+          btn.onclick = () => activateTaskTab(null);
+          bar.appendChild(btn);
+          return;
+        }
+        const wrap = document.createElement('span');
+        wrap.className = 'inline-flex items-center gap-1';
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'btn text-xs py-1 px-2 ' + (activeTaskId === id ? 'btn-primary' : 'btn-ghost');
         btn.textContent = label;
         btn.onclick = () => activateTaskTab(id);
-        bar.appendChild(btn);
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'btn text-xs py-1 px-1 ' + (activeTaskId === id ? 'btn-primary' : 'btn-ghost');
+        close.textContent = '×';
+        close.title = '关闭日志标签（不取消任务）';
+        close.setAttribute('aria-label', '关闭任务日志标签');
+        close.onclick = (e) => { e.stopPropagation(); closeTaskTab(id); };
+        wrap.appendChild(btn);
+        wrap.appendChild(close);
+        bar.appendChild(wrap);
       };
       mk(null, '全局');
       taskTabMap.forEach((label, id) => mk(id, '● ' + label));
+    }
+    // 关闭任务日志标签：仅从标签栏移除，不取消任务；运行中的任务不允许关闭
+    async function closeTaskTab(taskId) {
+      if (!taskId) return;
+      try {
+        const r = await axios.get('/api/tasks/' + encodeURIComponent(taskId) + '/status');
+        if (r.data && r.data.status === 'running') {
+          showAlert('任务正在运行，不能关闭日志标签。请先取消任务或等待其完成。');
+          return;
+        }
+      } catch (e) { /* 查询失败按可关闭处理，避免标签卡死 */ }
+      taskTabMap.delete(taskId);
+      if (activeTaskId === taskId) {
+        activateTaskTab(null);
+      } else {
+        renderTaskTabs();
+      }
     }
     function activateTaskTab(taskId) {
       term.reset();
@@ -2244,17 +2352,150 @@
     }
 
     // ======================= v3 镜像下载工作台 =======================
-    let pullTaskId = null;
+    // 与上传页一致：每个导出任务一个独立日志标签页（运行中不可关闭）
+    let pullTaskId = null;          // 当前激活的导出任务
     let pullFileName = '';
     let pullSocket = null;
     let pullFinished = false;
     let pullReconnectAttempts = 0;
+    let activePullTaskId = null;
+    const pullTaskMap = new Map();  // taskId -> { label, fileName, finished, success, status }
 
     function setPullStatus(text, cls) {
       const el = document.getElementById('pullStatus');
       if (!el) return;
       el.textContent = text;
       el.className = 'text-xs ' + (cls || 'text-gray-500');
+    }
+
+    function addPullTaskTab(taskId, label, fileName) {
+      if (!taskId) return;
+      if (!pullTaskMap.has(taskId)) {
+        pullTaskMap.set(taskId, {
+          label: label || taskId,
+          fileName: fileName || label || (taskId + '.tar'),
+          finished: false,
+          success: false,
+          status: 'running'
+        });
+      }
+      renderPullTaskTabs();
+    }
+
+    function renderPullTaskTabs() {
+      const bar = document.getElementById('pullTaskTabs');
+      if (!bar) return;
+      if (pullTaskMap.size === 0) { bar.style.display = 'none'; return; }
+      bar.style.display = 'flex';
+      bar.innerHTML = '';
+      const mk = (id, label) => {
+        if (id === null) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'btn text-xs py-1 px-2 ' + (activePullTaskId === null ? 'btn-primary' : 'btn-ghost');
+          btn.textContent = label;
+          btn.onclick = () => activatePullTaskTab(null);
+          bar.appendChild(btn);
+          return;
+        }
+        const wrap = document.createElement('span');
+        wrap.className = 'inline-flex items-center gap-1';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn text-xs py-1 px-2 ' + (activePullTaskId === id ? 'btn-primary' : 'btn-ghost');
+        btn.textContent = '● ' + label;
+        btn.onclick = () => activatePullTaskTab(id);
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'btn text-xs py-1 px-1 ' + (activePullTaskId === id ? 'btn-primary' : 'btn-ghost');
+        close.textContent = '×';
+        close.title = '关闭日志标签（运行中的任务不可关闭）';
+        close.setAttribute('aria-label', '关闭导出任务日志标签');
+        close.onclick = (e) => { e.stopPropagation(); closePullTaskTab(id); };
+        wrap.appendChild(btn);
+        wrap.appendChild(close);
+        bar.appendChild(wrap);
+      };
+      mk(null, '全局');
+      pullTaskMap.forEach((st, id) => mk(id, st.label || id));
+    }
+
+    // 关闭导出任务日志标签：仅移除标签，不取消任务；运行中的任务不允许关闭
+    async function closePullTaskTab(taskId) {
+      if (!taskId) return;
+      try {
+        const r = await axios.get('/api/tasks/' + encodeURIComponent(taskId) + '/status');
+        if (r.data && r.data.status === 'running') {
+          showAlert('任务正在运行，不能关闭日志标签。请先取消任务或等待其完成。');
+          return;
+        }
+      } catch (e) { /* 查询失败按可关闭处理，避免标签卡死 */ }
+      pullTaskMap.delete(taskId);
+      if (activePullTaskId === taskId) {
+        activatePullTaskTab(null);
+      } else {
+        renderPullTaskTabs();
+      }
+    }
+
+    function updatePullDownloadUi() {
+      const wrap = document.getElementById('pullDownloadWrap');
+      const nameEl = document.getElementById('pullFileName');
+      if (!wrap) return;
+      const st = activePullTaskId ? pullTaskMap.get(activePullTaskId) : null;
+      if (st && st.success) {
+        wrap.style.display = 'block';
+        if (nameEl) nameEl.textContent = st.fileName || '';
+      } else {
+        wrap.style.display = 'none';
+      }
+    }
+
+    function applyPullTaskState(taskId, patch) {
+      const st = pullTaskMap.get(taskId);
+      if (!st) return;
+      Object.assign(st, patch);
+      if (activePullTaskId === taskId) {
+        if (patch.statusText !== undefined) setPullStatus(patch.statusText, patch.statusCls || 'text-gray-500');
+        updatePullDownloadUi();
+      }
+      renderPullTaskTabs();
+    }
+
+    function activatePullTaskTab(taskId) {
+      activePullTaskId = taskId || null;
+      pullTaskId = taskId || null;
+      pullFinished = false;
+      pullReconnectAttempts = 0;
+      if (pullTerm) pullTerm.reset();
+      const taskEl = document.getElementById('pullTaskId');
+      if (taskEl) taskEl.textContent = taskId || '-';
+      if (!taskId) {
+        pullFileName = '';
+        setPullStatus('未开始', 'text-gray-500');
+        updatePullDownloadUi();
+        if (pullSocket) {
+          try { pullSocket.onclose = null; pullSocket.close(); } catch (e) {}
+          pullSocket = null;
+        }
+        if (pullTerm) pullTerm.write('\x1b[36m[全局] 选择上方导出任务标签查看对应日志\x1b[0m\r\n');
+        renderPullTaskTabs();
+        return;
+      }
+      const st = pullTaskMap.get(taskId) || {};
+      pullFileName = st.fileName || '';
+      pullFinished = !!st.finished;
+      const statusMap = {
+        running: ['导出中…', 'text-yellow-600'],
+        done: ['已完成', 'text-green-600'],
+        failed: ['失败', 'text-red-600'],
+        canceled: ['已取消', 'text-gray-600']
+      };
+      const cur = statusMap[st.status] || statusMap.running;
+      setPullStatus(cur[0], cur[1]);
+      updatePullDownloadUi();
+      renderPullTaskTabs();
+      connectPullWs(taskId);
     }
 
     async function startPull() {
@@ -2272,16 +2513,12 @@
       };
       try {
         const res = await axios.post('/api/pull', payload);
-        pullTaskId = res.data.taskId;
-        pullFinished = false;
-        pullReconnectAttempts = 0;
-        pullFileName = res.data.saveFileName || (source.split('/').pop() + '.tar');
-        document.getElementById('pullTaskId').textContent = pullTaskId;
-        document.getElementById('pullFileName').textContent = pullFileName;
-        document.getElementById('pullLog').textContent = '';
-        document.getElementById('pullDownloadWrap').style.display = 'none';
-        setPullStatus('导出中…', 'text-yellow-600');
-        connectPullWs(pullTaskId);
+        const taskId = res.data.taskId;
+        const fileName = res.data.saveFileName || (source.split('/').pop() + '.tar');
+        addPullTaskTab(taskId, fileName, fileName);
+        const st = pullTaskMap.get(taskId);
+        if (st) { st.status = 'running'; st.finished = false; st.success = false; }
+        activatePullTaskTab(taskId);
       } catch (err) {
         if (!err.response) {
           showAlert('创建导出任务失败：无法连接服务器，请确认服务已启动后重试');
@@ -2305,50 +2542,57 @@
       let firstMessage = true;
       ws.onopen = () => {
         pullReconnectAttempts = 0;
-        if ((document.getElementById('pullStatus').textContent || '').indexOf('连接中断') === 0) {
+        if (activePullTaskId === taskId && (document.getElementById('pullStatus').textContent || '').indexOf('连接中断') === 0) {
           setPullStatus('导出中…', 'text-yellow-600');
         }
       };
       ws.onmessage = (event) => {
-        const el = document.getElementById('pullLog');
-        // 断线重连后服务端会回放完整日志快照，先清空避免重复堆叠
-        if (isReconnect && firstMessage) el.textContent = '';
-        firstMessage = false;
-        el.textContent += event.data;
-        el.scrollTop = el.scrollHeight;
+        if (activePullTaskId !== taskId) return; // 已切到其他标签，丢弃旧连接数据
         const text = event.data;
+        if (isReconnect && firstMessage && pullTerm) pullTerm.reset();
+        firstMessage = false;
+        if (pullTerm) {
+          const colored = text.replace(/\r?\n/g, '\r\n')
+            .replace(/\[成功\]/g, '\x1b[32m[成功]\x1b[0m')
+            .replace(/\[失败\]/g, '\x1b[31m[失败]\x1b[0m')
+            .replace(/\[已终止\]/g, '\x1b[33m[已终止]\x1b[0m');
+          pullTerm.write(colored, () => pullTerm.scrollToBottom());
+        }
         if (text.includes('[成功]')) {
           pullFinished = true;
-          setPullStatus('已完成', 'text-green-600');
-          document.getElementById('pullDownloadWrap').style.display = 'block';
+          applyPullTaskState(taskId, { finished: true, success: true, status: 'done', statusText: '已完成', statusCls: 'text-green-600' });
         } else if (text.includes('[失败]')) {
           pullFinished = true;
-          setPullStatus('失败', 'text-red-600');
+          applyPullTaskState(taskId, { finished: true, success: false, status: 'failed', statusText: '失败', statusCls: 'text-red-600' });
         } else if (text.includes('[已终止]')) {
           pullFinished = true;
-          setPullStatus('已取消', 'text-gray-600');
+          applyPullTaskState(taskId, { finished: true, success: false, status: 'canceled', statusText: '已取消', statusCls: 'text-gray-600' });
         }
       };
       ws.onclose = () => {
         // 任务未结束时意外断线（后台重启/网络抖动）：自动重连并回放最新日志
-        if (pullSocket === ws && pullTaskId === taskId && !pullFinished) {
+        if (pullSocket === ws && activePullTaskId === taskId && !pullFinished) {
           pullReconnectAttempts++;
           setPullStatus('连接中断，正在重连…', 'text-red-600');
           const delay = Math.min(15000, 1500 * Math.pow(2, pullReconnectAttempts - 1));
-          setTimeout(() => connectPullWs(taskId, true), delay);
+          setTimeout(() => { if (activePullTaskId === taskId) connectPullWs(taskId, true); }, delay);
         }
       };
     }
 
-    async function cancelPull() {
-      if (!pullTaskId) { showAlert('当前没有导出任务'); return; }
+    // 取消当前激活标签页对应的导出任务（不影响其他标签页）
+    async function cancelActivePullTask() {
+      const taskId = activePullTaskId;
+      if (!taskId) { showAlert('当前没有导出任务'); return; }
+      const st = pullTaskMap.get(taskId);
+      if (st && st.finished) { showAlert('该任务已结束，无需取消'); return; }
       if (!pullSocket || pullSocket.readyState !== 1) {
-        connectPullWs(pullTaskId, true);
+        connectPullWs(taskId, true);
         try {
           await new Promise((resolve, reject) => {
             const ws = pullSocket;
             const timer = setTimeout(() => reject(new Error('timeout')), 5000);
-            ws.onopen = () => { clearTimeout(timer); resolve(); };
+            ws.addEventListener('open', () => { clearTimeout(timer); resolve(); }, { once: true });
           });
         } catch (e) {
           showAlert('与服务器的连接已断开，暂时无法取消导出任务');
@@ -2356,7 +2600,7 @@
         }
       }
       try {
-        pullSocket.send('cancel ' + pullTaskId);
+        pullSocket.send('cancel ' + taskId);
       } catch (e) {
         showAlert('发送取消失败：连接已断开');
       }
@@ -2474,11 +2718,12 @@
       }
     }
 
-    // 镜像下载页：下载导出 tar 包
+    // 镜像下载页：下载当前激活导出任务的 tar 包
     async function downloadPullFile() {
-      if (!pullTaskId) return;
-      const url = BASE_PATH + '/api/pull/' + encodeURIComponent(pullTaskId) + '/file';
-      await runStreamDownload(url, pullFileName || 'image.tar', {
+      if (!activePullTaskId) return;
+      const st = pullTaskMap.get(activePullTaskId);
+      const url = BASE_PATH + '/api/pull/' + encodeURIComponent(activePullTaskId) + '/file';
+      await runStreamDownload(url, (st && st.fileName) || 'image.tar', {
         btn: document.querySelector('button[onclick*="downloadPullFile"]'),
         cancelBtn: document.getElementById('pullDownloadCancelBtn'),
         prog: document.getElementById('pullDownloadProgress')
@@ -2487,6 +2732,32 @@
 
     function cancelPullDownload() {
       if (downloadAborts.pull) downloadAborts.pull.abort();
+    }
+
+    // 下载当前标签页的导出日志为文件（含滚动历史）
+    function downloadPullTermLog() {
+      if (!pullTerm) return;
+      const buf = pullTerm.buffer.active;
+      let lines = [];
+      for (let i = 0; i < buf.length; i++) {
+        lines.push(buf.getLine(i) ? buf.getLine(i).translateToString(true) : '');
+      }
+      const text = lines.join('\n');
+      if (!text.trim()) { showAlert('终端为空，没有日志可下载'); return; }
+      const ts = new Date().toISOString().replace(/[:.]/g, '-');
+      const blob = new Blob([text], { type: 'text/plain' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'pull-log-' + ts + '.log';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }
+
+    function clearPullTerm() {
+      if (pullTerm) pullTerm.clear();
     }
 
     // 文件管理：下载任意三轨存储区文件（与镜像下载同一套核心）

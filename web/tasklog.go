@@ -2,9 +2,11 @@ package web
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"sync"
 
+	"github.com/gin-gonic/gin"
 	"github.com/olahol/melody"
 )
 
@@ -143,4 +145,33 @@ func taskLogSnapshot(id string) string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return strings.TrimSpace(string(t.buf))
+}
+
+// taskLogStatusIfExists 查询任务状态但不创建任务条目；不存在返回 ""。
+// 状态接口必须用它，否则查询一个未知 TaskID 会凭空创建 "running" 条目，
+// 既造成内存增长，也会让前端误以为任务仍在运行而无法关闭标签。
+func taskLogStatusIfExists(id string) string {
+	if id == "" {
+		return ""
+	}
+	taskLogs.mu.Lock()
+	t, ok := taskLogs.tasks[id]
+	taskLogs.mu.Unlock()
+	if !ok {
+		return ""
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.status
+}
+
+// apiTaskStatusHandler GET /api/tasks/:taskId/status：返回任务运行状态，
+// 前端关闭日志标签前用它判断任务是否仍在运行（运行中禁止关闭）。
+func apiTaskStatusHandler(c *gin.Context) {
+	taskID := c.Param("taskId")
+	if !taskIDRe.MatchString(taskID) {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "非法 TaskID"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "taskId": taskID, "status": taskLogStatusIfExists(taskID)})
 }

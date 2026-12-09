@@ -287,9 +287,10 @@ func Server(port string) {
 		api.GET("/api/pages", apiPagesHandler)                       // v3.1：左侧功能显示开关（VISIBLE_PAGES）
 
 		// v3 镜像下载工作台
-		api.POST("/api/pull", apiPullHandler)                 // 创建导出任务（导出队列限流）
-		api.GET("/api/pull/:taskId/file", apiPullFileHandler) // 流式下载导出文件（下载限流）
-		api.GET("/api/pull/:taskId/log", apiPullLogHandler)   // 任务日志快照
+		api.POST("/api/pull", apiPullHandler)                      // 创建导出任务（导出队列限流）
+		api.GET("/api/pull/:taskId/file", apiPullFileHandler)      // 流式下载导出文件（下载限流）
+		api.GET("/api/pull/:taskId/log", apiPullLogHandler)        // 任务日志快照
+		api.GET("/api/tasks/:taskId/status", apiTaskStatusHandler) // 任务运行状态（前端关闭日志标签前查询）
 
 		// WebSocket 路由
 		m := melody.New() // melody用于实现WebSocket功能
