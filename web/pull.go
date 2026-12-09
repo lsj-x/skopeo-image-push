@@ -23,6 +23,7 @@ type pullRequest struct {
 	Parallel     int    `json:"parallel"`     // 并发层数（2/4/8/16，默认4）
 	SkipTLS      bool   `json:"skipTLS"`      // 跳过源仓库 TLS 校验（默认 false，即校验证书）
 	DeleteAfter  bool   `json:"deleteAfter"`  // 浏览器下载完成后删除服务器上的导出 tar
+	ArchiveRef   string `json:"archiveRef"`   // 归档内镜像名:标签（可选，默认取源镜像名:tag）
 }
 
 // pullDeleteAfter 记录需要在浏览器下载完成后删除服务器 tar 的导出任务（taskID -> true）。
@@ -63,6 +64,45 @@ func defaultSaveName(source string) string {
 	return base
 }
 
+// defaultArchiveRef 由源镜像推导 docker-archive 内的镜像引用（name:tag）。
+// 源镜像带 digest 时去掉 digest；没有 tag 时补 :latest。
+func defaultArchiveRef(source string) string {
+	s := strings.TrimSpace(source)
+	s = strings.TrimPrefix(strings.TrimPrefix(s, "docker://"), "http://")
+	s = strings.TrimPrefix(strings.TrimPrefix(s, "https://"), "//")
+	if i := strings.Index(s, "@"); i >= 0 {
+		s = s[:i]
+	}
+	if s == "" {
+		return ""
+	}
+	// 最后一个冒号在最后一个斜杠之前，说明只有 registry 端口、没有 tag
+	if i := strings.LastIndex(s, ":"); i <= strings.LastIndex(s, "/") {
+		s += ":latest"
+	}
+	return s
+}
+
+// validateArchiveRef 校验用户填写的归档内镜像引用，避免空白/控制字符破坏参数。
+func validateArchiveRef(ref string) error {
+	if ref == "" {
+		return nil
+	}
+	if len(ref) > 255 {
+		return fmt.Errorf("too long")
+	}
+	if strings.ContainsAny(ref, " \t\r\n") {
+		return fmt.Errorf("contains whitespace")
+	}
+	if strings.IndexFunc(ref, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
+		return fmt.Errorf("contains control char")
+	}
+	if strings.HasPrefix(ref, ":") || strings.HasSuffix(ref, ":") {
+		return fmt.Errorf("invalid ref")
+	}
+	return nil
+}
+
 var taskIDRe = regexp.MustCompile(`^[a-f0-9]{8,40}$`)
 
 // apiPullHandler POST /api/pull：创建导出任务，推入导出队列（受 MAX_PULL_CONCURRENCY 限流）。
@@ -82,6 +122,12 @@ func apiPullHandler(c *gin.Context) {
 	}
 
 	name := strings.TrimSpace(req.SaveFileName)
+	// docker-archive:<path>:<ref> 用冒号分隔，路径里出现冒号会被 skopeo 误解析。
+	// 在 sanitize 之前检查原始输入，避免 Windows 下 filepath.Base 把 "a:b" 当成卷名截断。
+	if strings.Contains(name, ":") {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "导出文件名不能包含冒号（会与归档镜像引用冲突）"})
+		return
+	}
 	if name == "" {
 		name = defaultSaveName(src)
 	}
@@ -92,6 +138,14 @@ func apiPullHandler(c *gin.Context) {
 	}
 	if !strings.HasSuffix(name, ".tar") {
 		name += ".tar"
+	}
+
+	archiveRef := strings.TrimSpace(req.ArchiveRef)
+	if archiveRef == "" {
+		archiveRef = defaultArchiveRef(src)
+	} else if err := validateArchiveRef(archiveRef); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "非法的归档内镜像名:标签"})
+		return
 	}
 
 	parallel := req.Parallel
@@ -107,13 +161,14 @@ func apiPullHandler(c *gin.Context) {
 	}
 
 	job := pullJob{
-		taskID:   taskID,
-		src:      src,
-		saveTo:   saveTo,
-		username: req.Username,
-		password: req.Password,
-		parallel: parallel,
-		skipTLS:  req.SkipTLS,
+		taskID:     taskID,
+		src:        src,
+		saveTo:     saveTo,
+		username:   req.Username,
+		password:   req.Password,
+		parallel:   parallel,
+		skipTLS:    req.SkipTLS,
+		archiveRef: archiveRef,
 	}
 	// 队列满时立即返回 429，避免请求一直挂起、前端误以为没反应
 	select {

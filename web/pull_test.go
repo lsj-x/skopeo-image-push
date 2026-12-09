@@ -93,6 +93,63 @@ func TestApiPullAndFile(t *testing.T) {
 	}
 }
 
+// 22. 归档内镜像引用推导：默认使用源镜像名:tag，无 tag 补 latest，digest 丢弃
+func TestDefaultArchiveRef(t *testing.T) {
+	cases := map[string]string{
+		"127.0.0.1:5000/test/dbg:ok2":                    "127.0.0.1:5000/test/dbg:ok2",
+		"docker://registry.example.com/a/b:v1":           "registry.example.com/a/b:v1",
+		"harbor.local/team/app":                          "harbor.local/team/app:latest",
+		"nginx":                                          "nginx:latest",
+		"nginx@sha256:abc":                               "nginx:latest",
+		"harbor.com:8443/nginx":                          "harbor.com:8443/nginx:latest",
+		"harbor.com:8443/nginx:v1":                       "harbor.com:8443/nginx:v1",
+		"gh.gh-proxy.cn/lsj171/skopeo-image-push:latest": "gh.gh-proxy.cn/lsj171/skopeo-image-push:latest",
+	}
+	for in, want := range cases {
+		if got := defaultArchiveRef(in); got != want {
+			t.Fatalf("defaultArchiveRef(%q)=%q，期望 %q", in, got, want)
+		}
+	}
+}
+
+// 23. 用户填写的归档镜像引用校验
+func TestValidateArchiveRef(t *testing.T) {
+	for _, ok := range []string{"", "nginx:v1", "127.0.0.1:5000/test/dbg:ok2", "gh.gh-proxy.cn/lsj171/x:latest"} {
+		if err := validateArchiveRef(ok); err != nil {
+			t.Fatalf("validateArchiveRef(%q) 应通过，实际 %v", ok, err)
+		}
+	}
+	for _, bad := range []string{" nginx:v1", "nginx:v1 ", "nginx\n:v1", ":nginx", "nginx:"} {
+		if err := validateArchiveRef(bad); err == nil {
+			t.Fatalf("validateArchiveRef(%q) 应失败", bad)
+		}
+	}
+}
+
+// 24. 导出文件名含冒号会被 docker-archive 误解析 → 400
+func TestApiPullRejectsColonFileName(t *testing.T) {
+	r := newTestRouter(t)
+	req := httptest.NewRequest(http.MethodPost, "/api/pull", strings.NewReader(`{"source":"127.0.0.1:5000/a/b:1","saveFileName":"a:b"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("含冒号文件名应 400，实际 %d %s", w.Code, w.Body.String())
+	}
+}
+
+// 25. 非法归档引用 → 400
+func TestApiPullRejectsBadArchiveRef(t *testing.T) {
+	r := newTestRouter(t)
+	req := httptest.NewRequest(http.MethodPost, "/api/pull", strings.NewReader(`{"source":"127.0.0.1:5000/a/b:1","archiveRef":"bad ref"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("非法归档引用应 400，实际 %d %s", w.Code, w.Body.String())
+	}
+}
+
 // 21. 非法 TaskID → 400（v3.1：路径穿越防御）
 func TestPullFileInvalidTaskID(t *testing.T) {
 	r := newTestRouter(t)

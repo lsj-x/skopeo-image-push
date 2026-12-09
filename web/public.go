@@ -126,13 +126,14 @@ func skopeoCopyArgs(extra []string, parallel int, src, dst string) []string {
 
 // pullJob 导出任务：拉取镜像到本地下载区（受 MAX_PULL_CONCURRENCY 限流）。
 type pullJob struct {
-	taskID   string
-	src      string
-	saveTo   string
-	username string
-	password string
-	parallel int
-	skipTLS  bool
+	taskID     string
+	src        string
+	saveTo     string
+	username   string
+	password   string
+	parallel   int
+	skipTLS    bool
+	archiveRef string // docker-archive 内的镜像名:标签（空则不加引用）
 }
 
 func envDuration(key string, def time.Duration) time.Duration {
@@ -1214,7 +1215,11 @@ func executePullJob(j pullJob) {
 	if j.username != "" || j.password != "" {
 		extra = append(extra, "--src-creds", j.username+":"+j.password)
 	}
-	copyArgs := skopeoCopyArgs(extra, j.parallel, "docker://"+j.src, "docker-archive:"+j.saveTo)
+	dst := "docker-archive:" + j.saveTo
+	if j.archiveRef != "" {
+		dst += ":" + j.archiveRef
+	}
+	copyArgs := skopeoCopyArgs(extra, j.parallel, "docker://"+j.src, dst)
 
 	emit([]byte("[导出中] 源镜像: " + j.src + "\n"))
 	displayArgs := append([]string{"skopeo"}, copyArgs...)

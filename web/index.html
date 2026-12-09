@@ -287,6 +287,10 @@
                   <input type="text" id="pullSaveName" class="input" placeholder="不填默认使用镜像名">
                 </div>
                 <div class="field">
+                  <label>归档内镜像名:标签（可选）</label>
+                  <input type="text" id="pullArchiveRef" class="input" placeholder="不填默认使用源镜像名:tag，如 nginx:v1">
+                </div>
+                <div class="field">
                   <label>并发层数 (Image Parallel Copies)</label>
                   <select id="pullParallel" class="select">
                     <option value="2">2</option>
@@ -2509,7 +2513,8 @@
         saveFileName: document.getElementById('pullSaveName').value.trim(),
         parallel: parseInt(document.getElementById('pullParallel').value, 10) || 4,
         skipTLS: document.getElementById('pullSkipTLS').checked,
-        deleteAfter: document.getElementById('pullDeleteAfter').checked
+        deleteAfter: document.getElementById('pullDeleteAfter').checked,
+        archiveRef: document.getElementById('pullArchiveRef').value.trim()
       };
       try {
         const res = await axios.post('/api/pull', payload);
