@@ -62,10 +62,41 @@ func TestParseTaskIDAndParallel(t *testing.T) {
 			wantPara: 4,
 		},
 	}
+
 	for _, c := range cases {
 		gotID, gotPara := parseTaskIDAndParallel(c.parts)
 		if gotID != c.wantID || gotPara != c.wantPara {
 			t.Fatalf("%s: got (%q,%d), want (%q,%d)", c.name, gotID, gotPara, c.wantID, c.wantPara)
+		}
+	}
+}
+
+// 26. 归档传输格式解析：新格式带 <transport> 字段，默认 docker-archive；旧格式不受影响。
+func TestParseArchiveTransport(t *testing.T) {
+	cases := []struct {
+		name  string
+		parts []string
+		want  string
+	}{
+		{
+			name:  "新格式 oci-archive",
+			parts: []string{"image-push", "a.tar", "reg", "ns", "img", "v1", "admin", "pass", "true", "false", "oci-archive", "abc123def456", "4"},
+			want:  "oci-archive",
+		},
+		{
+			name:  "新格式 docker-archive",
+			parts: []string{"image-push", "a.tar", "reg", "ns", "img", "v1", "admin", "pass", "true", "false", "docker-archive", "abc123def456", "4"},
+			want:  "docker-archive",
+		},
+		{
+			name:  "旧格式（taskID 在第 10 位，无 transport）",
+			parts: []string{"image-push", "a.tar", "reg", "ns", "img", "v1", "admin", "pass", "true", "false", "abc123def456", "4"},
+			want:  "docker-archive",
+		},
+	}
+	for _, c := range cases {
+		if got := parseArchiveTransport(c.parts); got != c.want {
+			t.Fatalf("%s: got %q, want %q", c.name, got, c.want)
 		}
 	}
 }

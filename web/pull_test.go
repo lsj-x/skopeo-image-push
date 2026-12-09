@@ -150,6 +150,31 @@ func TestApiPullRejectsBadArchiveRef(t *testing.T) {
 	}
 }
 
+// 26. 归档传输格式非法 → 400；docker-archive/oci-archive 均放行
+func TestApiPullRejectsBadArchiveTransport(t *testing.T) {
+	for _, bad := range []string{"s3", "ftp://x"} {
+		r := newTestRouter(t)
+		req := httptest.NewRequest(http.MethodPost, "/api/pull", strings.NewReader(`{"source":"127.0.0.1:5000/a/b:1","archiveTransport":"`+bad+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("归档传输格式 %q 应 400，实际 %d %s", bad, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestApiPullAcceptsOciArchiveTransport(t *testing.T) {
+	r := newTestRouter(t)
+	req := httptest.NewRequest(http.MethodPost, "/api/pull", strings.NewReader(`{"source":"127.0.0.1:5000/a/b:1","archiveTransport":"oci-archive"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("oci-archive 传输应放行（200），实际 %d %s", w.Code, w.Body.String())
+	}
+}
+
 // 21. 非法 TaskID → 400（v3.1：路径穿越防御）
 func TestPullFileInvalidTaskID(t *testing.T) {
 	r := newTestRouter(t)

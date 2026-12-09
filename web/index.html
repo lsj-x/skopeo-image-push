@@ -293,6 +293,13 @@
                   <input type="text" id="pullArchiveRef" class="input" placeholder="不填默认使用源镜像名:tag，如 nginx:v1">
                 </div>
                 <div class="field">
+                  <label>归档传输格式</label>
+                  <select id="pullArchiveTransport" class="select">
+                    <option value="docker-archive">docker-archive（docker save 格式）</option>
+                    <option value="oci-archive">oci-archive（OCI layout 格式）</option>
+                  </select>
+                </div>
+                <div class="field">
                   <label>并发层数 (Image Parallel Copies)</label>
                   <select id="pullParallel" class="select">
                     <option value="2">2</option>
@@ -416,6 +423,13 @@
                     <option value="4" selected>4</option>
                     <option value="8">8</option>
                     <option value="16">16</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>归档传输格式</label>
+                  <select id="archiveTransport" class="select">
+                    <option value="docker-archive">docker-archive（docker save 格式）</option>
+                    <option value="oci-archive">oci-archive（OCI layout 格式）</option>
                   </select>
                 </div>
                 <div class="field">
@@ -1972,7 +1986,8 @@
       }
       const taskId = newTaskId();
       const parallelCopies = document.getElementById('parallelCopies') ? document.getElementById('parallelCopies').value : '4';
-      commandInput.value = `image-push ${imageFile} ${repo} ${prefix} ${image} ${tag} ${usernameArg} ${passwordArg} ${skipSSLVerify} ${deleteAfterUpload} ${taskId} ${parallelCopies}`;
+      const archiveTransport = document.getElementById('archiveTransport') ? document.getElementById('archiveTransport').value : 'docker-archive';
+      commandInput.value = `image-push ${imageFile} ${repo} ${prefix} ${image} ${tag} ${usernameArg} ${passwordArg} ${skipSSLVerify} ${deleteAfterUpload} ${archiveTransport} ${taskId} ${parallelCopies}`;
       addTaskTab(taskId, imageFile.split('/').pop());
       // v3：命令确认真正发出后再切任务标签；连接断开时命令会保留在输入框
       const sent = await sendCommand();
@@ -2527,7 +2542,8 @@
         parallel: parseInt(document.getElementById('pullParallel').value, 10) || 4,
         skipTLS: document.getElementById('pullSkipTLS').checked,
         deleteAfter: document.getElementById('pullDeleteAfter').checked,
-        archiveRef: document.getElementById('pullArchiveRef').value.trim()
+        archiveRef: document.getElementById('pullArchiveRef').value.trim(),
+        archiveTransport: document.getElementById('pullArchiveTransport') ? document.getElementById('pullArchiveTransport').value : 'docker-archive'
       };
       try {
         const res = await axios.post('/api/pull', payload);

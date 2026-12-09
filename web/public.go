@@ -67,15 +67,27 @@ var (
 
 // pushJob 推送任务：交给 worker 池执行（受 MAX_PUSH_CONCURRENCY 限流）。
 type pushJob struct {
-	s           *melody.Session
-	taskID      string // v3：任务日志隔离标识（空则回退到直连 session）
-	tarFile     string
-	dest        string
-	tlsVerify   string
-	username    string
-	password    string
-	deleteAfter bool
-	parallel    int // v3：--image-parallel-copies 并发层数
+	s                *melody.Session
+	taskID           string // v3：任务日志隔离标识（空则回退到直连 session）
+	tarFile          string
+	dest             string
+	tlsVerify        string
+	username         string
+	password         string
+	deleteAfter      bool
+	parallel         int    // v3：--image-parallel-copies 并发层数
+	archiveTransport string // 归档传输格式：docker-archive（默认）/ oci-archive
+}
+
+// parseArchiveTransport 从 image-push 命令尾部解析归档传输格式。
+// 新格式在 taskID 之前新增 <transport>（docker-archive/oci-archive）字段：
+// image-push <tar> <repo> <prefix> <image> <tag> <user> <pass> <skipSSL> <deleteAfter> <transport> <taskID> <parallel>
+// 旧格式（无 transport）taskID 直接在第 10 位，解析逻辑不动旧命令也能继续工作。
+func parseArchiveTransport(parts []string) string {
+	if len(parts) >= 11 && (parts[10] == "docker-archive" || parts[10] == "oci-archive") {
+		return parts[10]
+	}
+	return archiveTransportDefault
 }
 
 // skopeoHelpOnce 懒加载 skopeo copy --help 输出，用于探测当前版本支持哪些参数。
@@ -126,14 +138,15 @@ func skopeoCopyArgs(extra []string, parallel int, src, dst string) []string {
 
 // pullJob 导出任务：拉取镜像到本地下载区（受 MAX_PULL_CONCURRENCY 限流）。
 type pullJob struct {
-	taskID     string
-	src        string
-	saveTo     string
-	username   string
-	password   string
-	parallel   int
-	skipTLS    bool
-	archiveRef string // docker-archive 内的镜像名:标签（空则不加引用）
+	taskID           string
+	src              string
+	saveTo           string
+	username         string
+	password         string
+	parallel         int
+	skipTLS          bool
+	archiveRef       string // docker-archive 内的镜像名:标签（空则不加引用）
+	archiveTransport string // 归档传输格式：docker-archive（默认）/ oci-archive
 }
 
 func envDuration(key string, def time.Duration) time.Duration {
@@ -997,7 +1010,7 @@ func handleCommand(s *melody.Session, command string) error {
 	case "image-push":
 		// 新命令格式：image-push 镜像包 仓库地址 前缀 镜像名 tag 账号 密码 skipSSL [deleteAfter]
 		if len(parts) < 9 {
-			return s.Write([]byte("请参考：image-push 镜像包 仓库地址 前缀 镜像名 tag 账号 密码 skipSSL [deleteAfter]\n（目标仓库不需要认证时，账号和密码都用 - 占位）\n"))
+			return s.Write([]byte("请参考：image-push 镜像包 仓库地址 前缀 镜像名 tag 账号 密码 skipSSL [deleteAfter] [archiveTransport] <taskID> <parallel>\n（目标仓库不需要认证时，账号和密码都用 - 占位；archiveTransport 默认 docker-archive，可用 oci-archive 指定 OCI layout tar）\n"))
 		}
 		// v3 修复：<taskID> <parallel> 固定在命令尾部，从末尾解析可避免前面某个字段为空
 		// 被 strings.Fields 折叠后导致 taskID 错位、日志写进别的任务（页面一直“暂无日志”）。
@@ -1045,6 +1058,9 @@ func handleCommand(s *melody.Session, command string) error {
 		if len(parts) >= 10 {
 			deleteAfter = parts[9] == "true"
 		}
+		// 归档传输格式：命令尾部新增可选 <transport> 字段（image-push ... <deleteAfter> <transport> <taskID> <parallel>），
+		// 默认 docker-archive；旧命令（无 transport）不受影响。
+		archiveTransport := parseArchiveTransport(parts)
 
 		log.Infof("离线镜像包: %s\n", tarFile)
 		log.Infof("目标镜像: %s/%s/%s:%s\n", registry, prefix, image, tag)
@@ -1057,15 +1073,16 @@ func handleCommand(s *melody.Session, command string) error {
 		}
 		dest := fmt.Sprintf("docker://%s/%s/%s:%s", registry, prefix, image, tag)
 		job := pushJob{
-			s:           s,
-			taskID:      taskID,
-			tarFile:     tarFile,
-			dest:        dest,
-			tlsVerify:   tlsVerify,
-			username:    username,
-			password:    password,
-			deleteAfter: deleteAfter,
-			parallel:    parallel,
+			s:                s,
+			taskID:           taskID,
+			tarFile:          tarFile,
+			dest:             dest,
+			tlsVerify:        tlsVerify,
+			username:         username,
+			password:         password,
+			deleteAfter:      deleteAfter,
+			parallel:         parallel,
+			archiveTransport: archiveTransport,
 		}
 		// v3：队列满时立即明确告知，避免命令看似发出却一直排队无响应
 		select {
@@ -1116,7 +1133,7 @@ func executePushJob(j pushJob) {
 	if j.username != "" || j.password != "" {
 		extra = append(extra, "--dest-creds", j.username+":"+j.password)
 	}
-	copyArgs := skopeoCopyArgs(extra, j.parallel, "docker-archive:"+j.tarFile, j.dest)
+	copyArgs := skopeoCopyArgs(extra, j.parallel, j.archiveTransport+":"+j.tarFile, j.dest)
 	pushCmd := exec.CommandContext(ctx, "skopeo", copyArgs...)
 	j.s.Set("currentTask", &pushTask{cmd: pushCmd, cancel: cancel})
 	defer j.s.Set("currentTask", nil)
@@ -1234,7 +1251,7 @@ func executePullJob(j pullJob) {
 	if j.username != "" || j.password != "" {
 		extra = append(extra, "--src-creds", j.username+":"+j.password)
 	}
-	dst := "docker-archive:" + j.saveTo
+	dst := j.archiveTransport + ":" + j.saveTo
 	if j.archiveRef != "" {
 		dst += ":" + j.archiveRef
 	}
@@ -1287,7 +1304,7 @@ func help() string {
 Available commands:
 - help: Show this help message
 - ls: List files in the upload directory
-- image-push <args>: Execute image-push with the provided arguments (镜像包 仓库地址 前缀 镜像名 tag 账号 密码 skipSSL [deleteAfter])；不需要认证时账号和密码用 - 占位
+- image-push <args>: Execute image-push with the provided arguments (镜像包 仓库地址 前缀 镜像名 tag 账号 密码 skipSSL [deleteAfter] [archiveTransport] <taskID> <parallel>); 不需要认证时账号和密码用 - 占位；archiveTransport 默认 docker-archive，可用 oci-archive 指定 OCI layout tar
 - exit: 终止当前正在运行的推送任务
 `
 }

@@ -16,14 +16,24 @@ import (
 
 // pullRequest POST /api/pull 请求体。
 type pullRequest struct {
-	Source       string `json:"source"`       // 源镜像地址，如 127.0.0.1:5000/library/nginx:latest
-	Username     string `json:"username"`     // 源仓库账号（可选）
-	Password     string `json:"password"`     // 源仓库密码（可选）
-	SaveFileName string `json:"saveFileName"` // 导出文件名（可选，默认取镜像名）
-	Parallel     int    `json:"parallel"`     // 并发层数（2/4/8/16，默认4）
-	SkipTLS      bool   `json:"skipTLS"`      // 跳过源仓库 TLS 校验（默认 false，即校验证书）
-	DeleteAfter  bool   `json:"deleteAfter"`  // 浏览器下载完成后删除服务器上的导出 tar
-	ArchiveRef   string `json:"archiveRef"`   // 归档内镜像名:标签（可选，默认取源镜像名:tag）
+	Source           string `json:"source"`           // 源镜像地址，如 127.0.0.1:5000/library/nginx:latest
+	Username         string `json:"username"`         // 源仓库账号（可选）
+	Password         string `json:"password"`         // 源仓库密码（可选）
+	SaveFileName     string `json:"saveFileName"`     // 导出文件名（可选，默认取镜像名）
+	Parallel         int    `json:"parallel"`         // 并发层数（2/4/8/16，默认4）
+	SkipTLS          bool   `json:"skipTLS"`          // 跳过源仓库 TLS 校验（默认 false，即校验证书）
+	DeleteAfter      bool   `json:"deleteAfter"`      // 浏览器下载完成后删除服务器上的导出 tar
+	ArchiveRef       string `json:"archiveRef"`       // 归档内镜像名:标签（可选，默认取源镜像名:tag）
+	ArchiveTransport string `json:"archiveTransport"` // 归档传输格式：docker-archive（默认）/ oci-archive
+}
+
+// archiveTransportDefault 归档传输格式默认值（docker-archive：docker save 格式 tar）。
+const archiveTransportDefault = "docker-archive"
+
+// validArchiveTransports skopeo 支持的本地归档传输列表。
+var validArchiveTransports = map[string]bool{
+	"docker-archive": true,
+	"oci-archive":    true,
 }
 
 // pullDeleteAfter 记录需要在浏览器下载完成后删除服务器 tar 的导出任务（taskID -> true）。
@@ -148,6 +158,15 @@ func apiPullHandler(c *gin.Context) {
 		return
 	}
 
+	archiveTransport := strings.TrimSpace(req.ArchiveTransport)
+	if archiveTransport == "" {
+		archiveTransport = archiveTransportDefault
+	}
+	if !validArchiveTransports[archiveTransport] {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "不支持的归档传输格式，仅支持 docker-archive / oci-archive"})
+		return
+	}
+
 	parallel := req.Parallel
 	if parallel != 2 && parallel != 4 && parallel != 8 && parallel != 16 {
 		parallel = 4
@@ -161,14 +180,15 @@ func apiPullHandler(c *gin.Context) {
 	}
 
 	job := pullJob{
-		taskID:     taskID,
-		src:        src,
-		saveTo:     saveTo,
-		username:   req.Username,
-		password:   req.Password,
-		parallel:   parallel,
-		skipTLS:    req.SkipTLS,
-		archiveRef: archiveRef,
+		taskID:           taskID,
+		src:              src,
+		saveTo:           saveTo,
+		username:         req.Username,
+		password:         req.Password,
+		parallel:         parallel,
+		skipTLS:          req.SkipTLS,
+		archiveRef:       archiveRef,
+		archiveTransport: archiveTransport,
 	}
 	// 队列满时立即返回 429，避免请求一直挂起、前端误以为没反应
 	select {
