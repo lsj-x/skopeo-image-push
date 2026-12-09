@@ -1,6 +1,9 @@
 package web
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // v3 修复：taskID/parallel 从命令尾部解析，空字段折叠导致错位时仍能定位到正确任务。
 func TestParseTaskIDAndParallel(t *testing.T) {
@@ -64,5 +67,29 @@ func TestParseTaskIDAndParallel(t *testing.T) {
 		if gotID != c.wantID || gotPara != c.wantPara {
 			t.Fatalf("%s: got (%q,%d), want (%q,%d)", c.name, gotID, gotPara, c.wantID, c.wantPara)
 		}
+	}
+}
+
+// 不需要认证时前端用 - 占位，后端解析时还原为空，避免空字段被 strings.Fields 折叠。
+func TestCredValuePlaceholder(t *testing.T) {
+	if got := credValue(emptyCredPlaceholder); got != "" {
+		t.Fatalf("占位符应还原为空，实际 %q", got)
+	}
+	if got := credValue("admin"); got != "admin" {
+		t.Fatalf("正常账号不应被改写，实际 %q", got)
+	}
+}
+
+// 空账号/密码用占位符时，日志脱敏不应把 - 变成 ***。
+func TestRedactCommandEmptyCred(t *testing.T) {
+	cmd := "image-push a.tar reg ns img v1 - - true false abc123def456 4"
+	got := redactCommand(cmd)
+	if strings.Contains(got, "***") {
+		t.Fatalf("空密码占位符不应被脱敏成 ***，实际 %q", got)
+	}
+	cmd = "image-push a.tar reg ns img v1 admin pass true false abc123def456 4"
+	got = redactCommand(cmd)
+	if !strings.Contains(got, "***") || strings.Contains(got, "pass") {
+		t.Fatalf("真实密码应脱敏，实际 %q", got)
 	}
 }

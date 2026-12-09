@@ -169,10 +169,25 @@ func authMiddleware() gin.HandlerFunc {
 func redactCommand(msg string) string {
 	parts := strings.Fields(msg)
 	if len(parts) >= 9 && parts[0] == "image-push" {
-		parts[7] = "***"
+		if parts[7] != "" && parts[7] != emptyCredPlaceholder {
+			parts[7] = "***"
+		}
 		return strings.Join(parts, " ")
 	}
 	return msg
+}
+
+// emptyCredPlaceholder 命令中“账号/密码留空”的占位符。
+// 命令按空格分隔，空字段会被 strings.Fields 折叠并导致后续字段整体左移，
+// 因此前端在不需要认证时用 - 占位，后端解析时再还原为空。
+const emptyCredPlaceholder = "-"
+
+// credValue 把命令中的账号/密码占位符还原为空字符串。
+func credValue(v string) string {
+	if v == emptyCredPlaceholder {
+		return ""
+	}
+	return v
 }
 
 // pageKeys 左侧导航功能固定集合（顺序与前端导航一致）
@@ -982,7 +997,7 @@ func handleCommand(s *melody.Session, command string) error {
 	case "image-push":
 		// 新命令格式：image-push 镜像包 仓库地址 前缀 镜像名 tag 账号 密码 skipSSL [deleteAfter]
 		if len(parts) < 9 {
-			return s.Write([]byte("请参考：image-push 镜像包 仓库地址 前缀 镜像名 tag 账号 密码 skipSSL [deleteAfter]\n"))
+			return s.Write([]byte("请参考：image-push 镜像包 仓库地址 前缀 镜像名 tag 账号 密码 skipSSL [deleteAfter]\n（目标仓库不需要认证时，账号和密码都用 - 占位）\n"))
 		}
 		// v3 修复：<taskID> <parallel> 固定在命令尾部，从末尾解析可避免前面某个字段为空
 		// 被 strings.Fields 折叠后导致 taskID 错位、日志写进别的任务（页面一直“暂无日志”）。
@@ -1022,8 +1037,8 @@ func handleCommand(s *melody.Session, command string) error {
 		prefix := parts[3]
 		image := parts[4]
 		tag := parts[5]
-		username := parts[6]
-		password := parts[7]
+		username := credValue(parts[6])
+		password := credValue(parts[7])
 		skipSSL := parts[8]
 		// deleteAfter：推送成功后是否删除镜像包（默认 true，保持原自动清理行为；KEEP_UPLOADS=true 可全局关闭）
 		deleteAfter := true
@@ -1096,7 +1111,11 @@ func executePushJob(j pushJob) {
 	ctx, cancel := context.WithTimeout(context.Background(), skopeoTimeout)
 	defer cancel()
 	// v3 需求 8：统一 skopeo copy 参数（--all / --retry-times / --image-parallel-copies / --tmpdir）
-	extra := []string{"--dest-tls-verify=" + j.tlsVerify, "--dest-creds", j.username + ":" + j.password}
+	extra := []string{"--dest-tls-verify=" + j.tlsVerify}
+	// 账号/密码都为空时说明目标仓库不需要认证，不能传 --dest-creds ":"
+	if j.username != "" || j.password != "" {
+		extra = append(extra, "--dest-creds", j.username+":"+j.password)
+	}
 	copyArgs := skopeoCopyArgs(extra, j.parallel, "docker-archive:"+j.tarFile, j.dest)
 	pushCmd := exec.CommandContext(ctx, "skopeo", copyArgs...)
 	j.s.Set("currentTask", &pushTask{cmd: pushCmd, cancel: cancel})
@@ -1268,7 +1287,7 @@ func help() string {
 Available commands:
 - help: Show this help message
 - ls: List files in the upload directory
-- image-push <args>: Execute image-push with the provided arguments (镜像包 仓库地址 前缀 镜像名 tag 账号 密码 skipSSL [deleteAfter])
+- image-push <args>: Execute image-push with the provided arguments (镜像包 仓库地址 前缀 镜像名 tag 账号 密码 skipSSL [deleteAfter])；不需要认证时账号和密码用 - 占位
 - exit: 终止当前正在运行的推送任务
 `
 }

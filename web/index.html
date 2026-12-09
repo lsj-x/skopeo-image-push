@@ -423,13 +423,13 @@
                   </select>
                 </div>
                 <div class="field">
-                  <label>账号</label>
-                  <input type="text" id="username" class="input" placeholder="账号" value="admin">
+                  <label>账号（可选）</label>
+                  <input type="text" id="username" class="input" placeholder="不需要认证的仓库可留空">
                 </div>
                 <div class="field">
-                  <label>密码</label>
+                  <label>密码（可选）</label>
                   <div class="flex gap-2 items-center">
-                    <input type="password" id="password" class="input flex-1" placeholder="密码" autocomplete="new-password">
+                    <input type="password" id="password" class="input flex-1" placeholder="不需要认证的仓库可留空" autocomplete="new-password">
                     <button type="button" id="testAuthBtn" class="btn btn-ghost" onclick="testAuth()">测试登录</button>
                   </div>
                 </div>
@@ -1429,7 +1429,7 @@
     function redactCommandForDisplay(command) {
       const parts = command.split(/\s+/);
       if (parts.length >= 9 && parts[0] === "image-push") {
-        parts[7] = "***";
+        if (parts[7] && parts[7] !== "-") parts[7] = "***";
         return parts.join(" ");
       }
       return command;
@@ -1941,13 +1941,23 @@
       const skipSSLVerify = document.getElementById('skipSSLVerify').checked ? 'true' : 'false';
       const deleteAfterUpload = document.getElementById('deleteAfterUpload').checked ? 'true' : 'false';
       if (!imageFile) { showAlert("请选择一个离线镜像包"); return; }
-      // v3 修复：命令用空格分隔，空字段会被后端 strings.Fields 折叠，导致按位置解析时
-      // taskID 错位、日志写进别的任务（表现为任务页一直“暂无日志”）。这里先拦下并明确提示。
+      // 必填字段：仓库/前缀/镜像名/tag。账号密码是可选认证：都不填表示匿名推送。
       const missingField = [
-        ['仓库地址', repo], ['前缀', prefix], ['镜像名', image],
-        ['tag', tag], ['账号', username], ['密码', password]
+        ['仓库地址', repo], ['前缀', prefix], ['镜像名', image], ['tag', tag]
       ].find(([, v]) => !String(v).trim());
       if (missingField) { showAlert('请填写「' + missingField[0] + '」后再点击上传镜像包'); return; }
+      // 命令按空格分隔，账号/密码内部含空格会被后端 strings.Fields 拆开导致字段错位。
+      if (/\s/.test(username) || /\s/.test(password)) {
+        showAlert('账号和密码不能包含空格'); return;
+      }
+      const hasUser = username.trim() !== '';
+      const hasPass = password.trim() !== '';
+      if (hasUser !== hasPass) {
+        showAlert('账号和密码要么都填，要么都留空（不需要认证的仓库留空即可）'); return;
+      }
+      // 空字段用 - 占位，避免 strings.Fields 折叠后后续字段整体左移
+      const usernameArg = hasUser ? username.trim() : '-';
+      const passwordArg = hasPass ? password : '-';
       // v3 防呆：服务器本地/镜像下载来源的文件若勾选推送后删除，需二次确认
       if (deleteAfterUpload === 'true') {
         const sel = (allFiles || []).find(r => (r.filePath || r.address) === imageFile);
@@ -1959,7 +1969,7 @@
       }
       const taskId = newTaskId();
       const parallelCopies = document.getElementById('parallelCopies') ? document.getElementById('parallelCopies').value : '4';
-      commandInput.value = `image-push ${imageFile} ${repo} ${prefix} ${image} ${tag} ${username} ${password} ${skipSSLVerify} ${deleteAfterUpload} ${taskId} ${parallelCopies}`;
+      commandInput.value = `image-push ${imageFile} ${repo} ${prefix} ${image} ${tag} ${usernameArg} ${passwordArg} ${skipSSLVerify} ${deleteAfterUpload} ${taskId} ${parallelCopies}`;
       addTaskTab(taskId, imageFile.split('/').pop());
       // v3：命令确认真正发出后再切任务标签；连接断开时命令会保留在输入框
       const sent = await sendCommand();
