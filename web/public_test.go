@@ -33,6 +33,22 @@ func TestParseVisiblePages(t *testing.T) {
 	}
 }
 
+// 删除镜像时留空 tag 应规范化为 latest，与前端“留空=最新”一致。
+func TestResolveDeleteTag(t *testing.T) {
+	cases := map[string]string{
+		"":       "latest",
+		"   ":    "latest",
+		"latest": "latest",
+		"v1.2.3": "v1.2.3",
+		" v1 ":   "v1",
+	}
+	for in, want := range cases {
+		if got := resolveDeleteTag(in); got != want {
+			t.Fatalf("resolveDeleteTag(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 // v3.1：GET /api/pages 返回功能可见性映射
 func TestApiPages(t *testing.T) {
 	r := newTestRouter(t)
