@@ -4,8 +4,60 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
+
+func TestRedactedCommandRedactsCopyCredentials(t *testing.T) {
+	command := redactedCommand([]string{"copy", "--src-creds", "source:source-password", "--dest-creds", "target:target-password"})
+	if !strings.Contains(command, "source:***") || !strings.Contains(command, "target:***") {
+		t.Fatalf("credentials were not redacted: %q", command)
+	}
+	if strings.Contains(command, "source-password") || strings.Contains(command, "target-password") {
+		t.Fatalf("command contains a password: %q", command)
+	}
+}
+
+func TestBuildAPICopyArgsUsesUnifiedFlagsAndTmpdir(t *testing.T) {
+	oldTmpDir := skopeoTmpDir
+	skopeoTmpDir = t.TempDir()
+	t.Cleanup(func() { skopeoTmpDir = oldTmpDir })
+	supports := func(string) bool { return true }
+
+	for _, tls := range []string{"false", "true"} {
+		args := buildAPICopyArgs(apiCopyRequest{
+			SrcRegistry: "source.example", SrcImage: "team/app", SrcTag: "v1",
+			DstRegistry: "target.example", DstImage: "team/app", DstTag: "v1",
+			TLS: tls,
+		}, supports)
+		for _, want := range []string{"--all", "--src-tls-verify=" + tls, "--dest-tls-verify=" + tls, "--retry-times", "--image-parallel-copies", "4", "--tmpdir", skopeoTmpDir} {
+			if !containsArg(args, want) {
+				t.Errorf("TLS %s: args %q do not contain %q", tls, args, want)
+			}
+		}
+	}
+}
+
+func TestStderrSummaryRedactsAndTruncates(t *testing.T) {
+	args := []string{"copy", "--src-creds", "source:secret"}
+	stderr := strings.Repeat("x", 3000) + " secret tail"
+	summary := stderrSummary(stderr, args)
+	if len(summary) > 2*1024 {
+		t.Fatalf("summary is %d bytes, want at most %d", len(summary), 2*1024)
+	}
+	if strings.Contains(summary, "secret") || !strings.Contains(summary, "tail") {
+		t.Fatalf("summary should redact credentials and retain the tail: %q", summary[len(summary)-32:])
+	}
+}
+
+func containsArg(args []string, want string) bool {
+	for _, arg := range args {
+		if arg == want {
+			return true
+		}
+	}
+	return false
+}
 
 // v3.1：VISIBLE_PAGES 解析（白名单，留空=全部显示，未知 key 忽略）
 func TestParseVisiblePages(t *testing.T) {

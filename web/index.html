@@ -2120,8 +2120,21 @@
       };
       mgrOut('正在复制 ' + src + ' → ' + dst + ' ...');
       axios.post('/api/copy', body)
-        .then(res => { mgrOut('✅ ' + res.data.message + '\n\n' + (res.data.output || '')); })
-        .catch(mgrErr);
+        .then(res => {
+          const d = res.data || {};
+          let msg = '命令: ' + (d.command || '') + '\n';
+          const detail = d.output || d.detail || '';
+          if (detail) msg += '\n' + 'skopeo 输出:\n' + detail + '\n';
+          msg += '\n✓' + (d.message || '复制成功');
+          mgrOut(msg);
+        })
+        .catch(e => {
+          const d = e && e.response && e.response.data ? e.response.data : e;
+          let msg = '[错误] ' + (d && d.error ? d.error : (d && d.message ? d.message : JSON.stringify(d)));
+          if (d && d.command) msg += '\n命令: ' + d.command;
+          if (d && d.detail) msg += '\n输出: ' + d.detail;
+          mgrOut(msg);
+        });
     }
 
     function fmtSize(bytes) {
