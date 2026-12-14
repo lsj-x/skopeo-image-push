@@ -116,21 +116,25 @@ func skopeoSupports(flag string) bool {
 // 临时目录可用时追加 --tmpdir，避免写入容器临时层。extra 为各调用方的 TLS/凭据参数。
 // 以上参数均按当前 skopeo 版本能力探测结果拼接，兼容旧版本。
 func skopeoCopyArgs(extra []string, parallel int, src, dst string) []string {
+	return skopeoCopyArgsWithSupport(extra, parallel, src, dst, skopeoSupports)
+}
+
+func skopeoCopyArgsWithSupport(extra []string, parallel int, src, dst string, supports func(string) bool) []string {
 	if parallel <= 0 {
 		parallel = 4
 	}
 	args := []string{"copy"}
-	if skopeoSupports("--all") {
+	if supports("--all") {
 		args = append(args, "--all")
 	}
-	if skopeoSupports("--retry-times") {
+	if supports("--retry-times") {
 		args = append(args, "--retry-times", strconv.Itoa(skopeoRetryTimes))
 	}
-	if skopeoSupports("--image-parallel-copies") {
+	if supports("--image-parallel-copies") {
 		args = append(args, "--image-parallel-copies", strconv.Itoa(parallel))
 	}
 	args = append(args, extra...)
-	if st, err := os.Stat(skopeoTmpDir); err == nil && st.IsDir() && skopeoSupports("--tmpdir") {
+	if st, err := os.Stat(skopeoTmpDir); err == nil && st.IsDir() && supports("--tmpdir") {
 		args = append(args, "--tmpdir", skopeoTmpDir)
 	}
 	return append(args, src, dst)
@@ -475,17 +479,21 @@ func redactArgs(args []string) []string {
 	out := make([]string, len(args))
 	copy(out, args)
 	for i := 0; i+1 < len(out); i++ {
-		if out[i] == "--creds" {
+		if out[i] == "--creds" || strings.HasSuffix(out[i], "-creds") {
 			out[i+1] = redactCreds(out[i+1])
 		}
 	}
 	return out
 }
 
+func redactedCommand(args []string) string {
+	return "skopeo " + strings.Join(redactArgs(args), " ")
+}
+
 // redactStderr 把错误输出中出现的明文密码替换为 ***（skopeo 可能回显凭据）。
 func redactStderr(stderr string, args []string) string {
 	for i := 0; i+1 < len(args); i++ {
-		if args[i] != "--creds" {
+		if args[i] != "--creds" && !strings.HasSuffix(args[i], "-creds") {
 			continue
 		}
 		creds := args[i+1]
@@ -503,7 +511,21 @@ func redactStderr(stderr string, args []string) string {
 // ======================= 对标 skopeo 的 REST API =======================
 // 统一的 skopeo 执行帮助：返回 stdout 字符串（含 stderr 合并到 error）
 // 带超时保护（SKOPEO_TIMEOUT，默认 1h），防止 skopeo 卡死导致 HTTP handler 永久挂起
+func stderrSummary(stderr string, args []string) string {
+	const maxBytes = 2 * 1024
+	stderr = strings.TrimSpace(redactStderr(stderr, args))
+	if len(stderr) > maxBytes {
+		stderr = stderr[len(stderr)-maxBytes:]
+	}
+	return stderr
+}
+
 func runSkopeo(args []string) (string, error) {
+	out, _, err := runSkopeoCapture(args)
+	return out, err
+}
+
+func runSkopeoCapture(args []string) (string, string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), skopeoTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "skopeo", args...)
@@ -514,11 +536,11 @@ func runSkopeo(args []string) (string, error) {
 		// 安全：错误信息会直接回传给前端/日志，必须对 --creds 密码脱敏
 		safeArgs := strings.Join(redactArgs(args), " ")
 		if ctx.Err() == context.DeadlineExceeded {
-			return "", fmt.Errorf("skopeo %s 执行超时（超过 %s，可用 SKOPEO_TIMEOUT 调整）", safeArgs, skopeoTimeout)
+			return "", stderr.String(), fmt.Errorf("skopeo %s 执行超时（超过 %s，可用 SKOPEO_TIMEOUT 调整）", safeArgs, skopeoTimeout)
 		}
-		return "", fmt.Errorf("skopeo %s failed: %s", safeArgs, strings.TrimSpace(redactStderr(stderr.String(), args)))
+		return "", stderr.String(), fmt.Errorf("skopeo %s failed: %s", safeArgs, strings.TrimSpace(redactStderr(stderr.String(), args)))
 	}
-	return stdout.String(), nil
+	return stdout.String(), stderr.String(), nil
 }
 
 // 构造带认证的 docker:// 镜像地址 + 公共参数
@@ -609,34 +631,26 @@ func apiInspect(c *gin.Context) {
 	c.JSON(http.StatusOK, result)
 }
 
-// POST /api/copy {src..., dst..., tls} -> skopeo copy (registry->registry)
-// 异步执行，返回任务 id；进度可后续扩展
-func apiCopy(c *gin.Context) {
-	var req struct {
-		SrcRegistry string `json:"srcRegistry"`
-		SrcImage    string `json:"srcImage"`
-		SrcTag      string `json:"srcTag"`
-		SrcUser     string `json:"srcUser"`
-		SrcPass     string `json:"srcPass"`
-		DstRegistry string `json:"dstRegistry"`
-		DstImage    string `json:"dstImage"`
-		DstTag      string `json:"dstTag"`
-		DstUser     string `json:"dstUser"`
-		DstPass     string `json:"dstPass"`
-		TLS         string `json:"tls"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求体错误: " + err.Error()})
-		return
-	}
-	if req.SrcRegistry == "" || req.SrcImage == "" || req.DstRegistry == "" || req.DstImage == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "缺少源/目标 registry 或 image"})
-		return
-	}
+type apiCopyRequest struct {
+	SrcRegistry string `json:"srcRegistry"`
+	SrcImage    string `json:"srcImage"`
+	SrcTag      string `json:"srcTag"`
+	SrcUser     string `json:"srcUser"`
+	SrcPass     string `json:"srcPass"`
+	DstRegistry string `json:"dstRegistry"`
+	DstImage    string `json:"dstImage"`
+	DstTag      string `json:"dstTag"`
+	DstUser     string `json:"dstUser"`
+	DstPass     string `json:"dstPass"`
+	TLS         string `json:"tls"`
+}
+
+func buildAPICopyArgs(req apiCopyRequest, supports func(string) bool) []string {
 	sr, screds := skopeoDest(req.SrcRegistry, req.SrcUser, req.SrcPass)
 	dr, dcreds := skopeoDest(req.DstRegistry, req.DstUser, req.DstPass)
-	if req.TLS == "" {
-		req.TLS = "false"
+	tls := req.TLS
+	if tls == "" {
+		tls = "false"
 	}
 	srcRef := fmt.Sprintf("%s/%s", sr, req.SrcImage)
 	if req.SrcTag != "" {
@@ -646,23 +660,38 @@ func apiCopy(c *gin.Context) {
 	if req.DstTag != "" {
 		dstRef += ":" + req.DstTag
 	}
-
-	args := []string{"copy", "--all", "--src-tls-verify=" + req.TLS, "--dest-tls-verify=" + req.TLS}
+	extra := []string{"--src-tls-verify=" + tls, "--dest-tls-verify=" + tls}
 	if screds != "" {
-		args = append(args, "--src-creds", screds)
+		extra = append(extra, "--src-creds", screds)
 	}
 	if dcreds != "" {
-		args = append(args, "--dest-creds", dcreds)
+		extra = append(extra, "--dest-creds", dcreds)
 	}
-	args = append(args, fmt.Sprintf("docker://%s", srcRef), fmt.Sprintf("docker://%s", dstRef))
+	return skopeoCopyArgsWithSupport(extra, 4, "docker://"+srcRef, "docker://"+dstRef, supports)
+}
 
-	// 同步执行并返回结果（registry->registry 通常较快；大镜像可后续改异步）
-	out, err := runSkopeo(args)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+// POST /api/copy {src..., dst..., tls} -> skopeo copy (registry->registry)
+// 异步执行，返回任务 id；进度可后续扩展
+func apiCopy(c *gin.Context) {
+	var req apiCopyRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求体错误: " + err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"success": true, "message": "复制成功", "output": out})
+	if req.SrcRegistry == "" || req.SrcImage == "" || req.DstRegistry == "" || req.DstImage == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "缺少源/目标 registry 或 image"})
+		return
+	}
+	args := buildAPICopyArgs(req, skopeoSupports)
+	command := redactedCommand(args)
+
+	// 同步执行并返回结果（registry->registry 通常较快；大镜像可后续改异步）
+	out, stderr, err := runSkopeoCapture(args)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error(), "command": command, "detail": stderrSummary(stderr, args)})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "message": "复制成功", "output": out, "command": command, "detail": stderrSummary(stderr, args)})
 }
 
 // resolveDeleteTag 将空/空白 tag 规范化为 latest，与前端“留空=最新”的提示保持一致。
