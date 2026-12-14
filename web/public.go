@@ -665,6 +665,14 @@ func apiCopy(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": "复制成功", "output": out})
 }
 
+// resolveDeleteTag 将空/空白 tag 规范化为 latest，与前端“留空=最新”的提示保持一致。
+func resolveDeleteTag(raw string) string {
+	if tag := strings.TrimSpace(raw); tag != "" {
+		return tag
+	}
+	return "latest"
+}
+
 // POST /api/delete {registry,image,tag,user,pass,tls} -> skopeo delete
 func apiDelete(c *gin.Context) {
 	var req struct {
@@ -679,15 +687,16 @@ func apiDelete(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求体错误: " + err.Error()})
 		return
 	}
-	if req.Registry == "" || req.Image == "" || req.Tag == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "缺少 registry/image/tag"})
+	if req.Registry == "" || req.Image == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "缺少 registry 或 image"})
 		return
 	}
+	tag := resolveDeleteTag(req.Tag)
 	r, creds := skopeoDest(req.Registry, req.User, req.Pass)
 	if req.TLS == "" {
 		req.TLS = "false"
 	}
-	ref := fmt.Sprintf("%s/%s:%s", r, req.Image, req.Tag)
+	ref := fmt.Sprintf("%s/%s:%s", r, req.Image, tag)
 	args := []string{"delete", "--tls-verify=" + req.TLS}
 	if creds != "" {
 		args = append(args, "--creds", creds)

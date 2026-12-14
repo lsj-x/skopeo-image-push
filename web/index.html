@@ -2074,9 +2074,10 @@
     async function mgrDelete() {
       const b = mgrGetBase();
       if (!b.registry || !b.image) { mgrOut('请填写仓库地址和镜像名'); return; }
-      const tag = await showPrompt('输入要删除的 tag（留空=最新）：');
-      if (tag === null) return;
-      if (!await showConfirm('确认删除 ' + b.registry + '/' + b.image + ':' + (tag || 'latest') + ' ？此操作不可恢复！')) return;
+      const input = await showPrompt('输入要删除的 tag（留空=最新）：');
+      if (input === null) return;
+      const tag = (input || '').trim() || 'latest';
+      if (!await showConfirm('确认删除 ' + b.registry + '/' + b.image + ':' + tag + ' ？此操作不可恢复！')) return;
       mgrOut('正在删除...');
       axios.post('/api/delete', { registry: b.registry, image: b.image, tag: tag, user: b.user, pass: b.pass, tls: b.tls })
         .then(res => { mgrOut('✅ ' + res.data.message); mgrListTags(); })
